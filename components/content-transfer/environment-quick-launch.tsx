@@ -41,6 +41,18 @@ interface EnvironmentCardGridProps {
   connectionStatuses?: Record<string, DockerConnectionStatus>;
 }
 
+/** Marketplace labels look like "Project / Environment"; anything without the
+ *  separator (e.g. a Docker display name) is returned as a lone name. */
+function splitEnvironmentLabel(label: string): {
+  project?: string;
+  name: string;
+} {
+  const i = label.indexOf(" / ");
+  return i === -1
+    ? { name: label }
+    : { project: label.slice(0, i), name: label.slice(i + 3) };
+}
+
 function ConnectionStatusDot({ status }: { status: DockerConnectionStatus }) {
   if (status.state === "checking") {
     return (
@@ -86,6 +98,11 @@ function EnvironmentCardGrid({
         const wouldBecomeDestination = !selected && !!sourceId;
         const disabled = wouldBecomeDestination && !canBeDestination(env);
         const status = connectionStatuses?.[id];
+        const label = getEnvironmentLabel(env);
+        const { project, name } =
+          env.kind === "marketplace"
+            ? splitEnvironmentLabel(label)
+            : { project: undefined, name: label };
         const hint = isSource
           ? "Click to clear as source"
           : isDestination
@@ -126,16 +143,27 @@ function EnvironmentCardGrid({
                 }`}
               >
                 <CardContent className="p-4 space-y-2">
-                  <div className="flex items-center gap-2 text-muted-foreground">
+                  <div className="flex items-start gap-2 text-muted-foreground">
                     {env.kind === "local-docker" ? (
-                      <DockerIcon className="size-4 shrink-0" />
+                      <DockerIcon className="size-4 shrink-0 mt-0.5" />
                     ) : (
-                      <Layers className="size-4 shrink-0" />
+                      <Layers className="size-4 shrink-0 mt-0.5" />
                     )}
-                    <p className="text-sm font-medium text-foreground truncate">
-                      {getEnvironmentLabel(env)}
-                    </p>
-                    {status && <ConnectionStatusDot status={status} />}
+                    <div className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
+                      {project && (
+                        <p className="text-xs text-muted-foreground">
+                          {project}
+                        </p>
+                      )}
+                      <p className="text-sm font-medium text-foreground">
+                        {name}
+                      </p>
+                    </div>
+                    {status && (
+                      <span className="mt-0.5 flex">
+                        <ConnectionStatusDot status={status} />
+                      </span>
+                    )}
                   </div>
                   <Badge
                     colorScheme={
