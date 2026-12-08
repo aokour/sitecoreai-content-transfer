@@ -23,27 +23,70 @@ import { Separator } from "@/components/ui/separator";
 import type { DualTreeNode } from "@/hooks/use-dual-tree";
 import { useDualTree } from "@/hooks/use-dual-tree";
 import {
-  findOverlaps,
+  compileDataTrees,
+  getIncludedChildPaths,
+  getSelectionPath,
   MERGE_STRATEGY_OPTIONS,
   SCOPE_OPTIONS,
-  type DataTreeItem,
+  type ChildrenSelection,
+  type ItemSelection,
   type MergeStrategy,
   type TransferScope,
 } from "@/lib/content-transfer";
-import { AlertTriangle, Check, ChevronDown, CloudOff, Trash2 } from "lucide-react";
-import { useState } from "react";
+import {
+  AlertTriangle,
+  Check,
+  ChevronDown,
+  CloudOff,
+  Trash2,
+  Undo2,
+} from "lucide-react";
+import { useMemo, useState } from "react";
 import { cn } from "@/lib/utils";
 import { ItemFieldComparison } from "./item-field-comparison";
-import { DualTreePane } from "./sitecore-item-tree";
+import { DualTreePane, type TreeSelectionApi } from "./sitecore-item-tree";
 
 const TREE_ROOT = "/sitecore";
 
 const DEFAULT_SCOPE: TransferScope = "ItemAndDescendants";
 const DEFAULT_STRATEGY: MergeStrategy = "OverrideExistingItem";
 
+/** What the add modal is adding: one item, or every child of a folder. */
+type AddModalTarget =
+  | { mode: "item"; node: DualTreeNode }
+  | { mode: "children"; node: DualTreeNode; childPaths: string[] };
+
+function lastSegment(path: string): string {
+  return path.slice(path.lastIndexOf("/") + 1);
+}
+
+/** For each selection index, the path of another selection's Item &
+ *  Descendants entry that already covers (some of) its items, if any. */
+function findCoveredSelections(selections: ItemSelection[]): Map<number, string> {
+  const compiled = selections.map((sel) => compileDataTrees([sel]));
+  const covered = new Map<number, string>();
+  for (let i = 0; i < compiled.length; i++) {
+    search: for (const item of compiled[i]) {
+      for (let j = 0; j < compiled.length; j++) {
+        if (i === j) continue;
+        for (const other of compiled[j]) {
+          if (
+            other.scope === "ItemAndDescendants" &&
+            item.itemPath.startsWith(other.itemPath + "/")
+          ) {
+            covered.set(i, other.itemPath);
+            break search;
+          }
+        }
+      }
+    }
+  }
+  return covered;
+}
+
 interface InlineItemSelectorProps {
-  items: DataTreeItem[];
-  onChange: (items: DataTreeItem[]) => void;
+  items: ItemSelection[];
+  onChange: (items: ItemSelection[]) => void;
   sourceContextId: string | null;
   destinationContextId: string | null;
   sourceEnvName?: string;
@@ -69,7 +112,9 @@ export function InlineItemSelector({
   const [expandedPaths, setExpandedPaths] = useState<Set<string>>(new Set());
   const [focusedNode, setFocusedNode] = useState<DualTreeNode | null>(null);
   const [isComparisonOpen, setIsComparisonOpen] = useState(false);
-  const [addModalNode, setAddModalNode] = useState<DualTreeNode | null>(null);
+  const [addModal, setAddModal] = useState<AddModalTarget | null>(null);
+  // Groups in the Selected Items list whose excluded-children list is open.
+  const [openExclusions, setOpenExclusions] = useState<Set<string>>(new Set());
   const [modalScope, setModalScope] = useState<TransferScope>(DEFAULT_SCOPE);
   const [modalStrategy, setModalStrategy] = useState<MergeStrategy>(DEFAULT_STRATEGY);
 
@@ -99,26 +144,46 @@ export function InlineItemSelector({
     setIsComparisonOpen(false);
   }
 
-  function handleRequestAdd(node: DualTreeNode) {
-    setAddModalNode(node);
+  function openAddModal(target: AddModalTarget) {
+    setAddModal(target);
     setModalScope(DEFAULT_SCOPE);
     setModalStrategy(DEFAULT_STRATEGY);
   }
 
-  function handleConfirmAdd() {
-    if (!addModalNode) return;
-    if (items.some((i) => i.itemPath === addModalNode.path)) {
-      setAddModalNode(null);
-      return;
-    }
-    onChange([
-      ...items,
-      { itemPath: addModalNode.path, scope: modalScope, mergeStrategy: modalStrategy },
-    ]);
-    setAddModalNode(null);
+  function handleRequestAdd(node: DualTreeNode) {
+    openAddModal({ mode: "item", node });
   }
 
-  function updateItem(index: number, patch: Partial<DataTreeItem>) {
+  function handleConfirmAdd() {
+    if (!addModal) return;
+    const { node } = addModal;
+    if (addModal.mode === "item") {
+      if (!items.some((i) => i.kind === "item" && i.itemPath === node.path)) {
+        onChange([
+          ...items,
+          { kind: "item", itemPath: node.path, scope: modalScope, mergeStrategy: modalStrategy },
+        ]);
+      }
+    } else if (!items.some((i) => i.kind === "children" && i.parentPath === node.path)) {
+      onChange([
+        ...items,
+        {
+          kind: "children",
+          parentPath: node.path,
+          childPaths: addModal.childPaths,
+          excludedPaths: [],
+          scope: modalScope,
+          mergeStrategy: modalStrategy,
+        },
+      ]);
+    }
+    setAddModal(null);
+  }
+
+  function updateItem(
+    index: number,
+    patch: { scope?: TransferScope; mergeStrategy?: MergeStrategy },
+  ) {
     onChange(items.map((item, i) => (i === index ? { ...item, ...patch } : item)));
   }
 
@@ -126,8 +191,70 @@ export function InlineItemSelector({
     onChange(items.filter((_, i) => i !== index));
   }
 
-  const existingPaths = items.map((i) => i.itemPath).filter(Boolean);
-  const overlaps = findOverlaps(items);
+  function toggleChildExclusion(parentPath: string, childPath: string) {
+    onChange(
+      items.map((sel) => {
+        if (sel.kind !== "children" || sel.parentPath !== parentPath) return sel;
+        const excluded = sel.excludedPaths.includes(childPath)
+          ? sel.excludedPaths.filter((p) => p !== childPath)
+          : [...sel.excludedPaths, childPath];
+        return { ...sel, excludedPaths: excluded };
+      }),
+    );
+  }
+
+  function toggleExclusionsOpen(parentPath: string) {
+    setOpenExclusions((prev) => {
+      const next = new Set(prev);
+      if (next.has(parentPath)) next.delete(parentPath);
+      else next.add(parentPath);
+      return next;
+    });
+  }
+
+  // Lookups for the tree: which rows are group parents / group members.
+  const { groupsByParent, membershipByChild } = useMemo(() => {
+    const groupsByParent = new Map<string, ChildrenSelection>();
+    const membershipByChild = new Map<string, { parentPath: string; excluded: boolean }>();
+    for (const sel of items) {
+      if (sel.kind !== "children") continue;
+      groupsByParent.set(sel.parentPath, sel);
+      const excluded = new Set(sel.excludedPaths);
+      for (const child of sel.childPaths) {
+        membershipByChild.set(child, {
+          parentPath: sel.parentPath,
+          excluded: excluded.has(child),
+        });
+      }
+    }
+    return { groupsByParent, membershipByChild };
+  }, [items]);
+
+  // Every path that will actually be sent — drives the tree's check marks.
+  const existingPaths = useMemo(
+    () => compileDataTrees(items).map((i) => i.itemPath),
+    [items],
+  );
+
+  const selectionApi: TreeSelectionApi = {
+    onAddAllChildren: (node, childPaths) =>
+      openAddModal({ mode: "children", node, childPaths }),
+    getChildGroup: (path) => {
+      const group = groupsByParent.get(path);
+      return group
+        ? { included: getIncludedChildPaths(group).length, total: group.childPaths.length }
+        : null;
+    },
+    getChildGroupMembership: (path) => membershipByChild.get(path) ?? null,
+    onToggleChildExclusion: toggleChildExclusion,
+    isAddedWithDescendants: (path) =>
+      items.some(
+        (i) => i.kind === "item" && i.itemPath === path && i.scope === "ItemAndDescendants",
+      ),
+  };
+
+  const overlaps = findCoveredSelections(items);
+  const totalItemCount = existingPaths.length;
   const isBackup = mode === "backup";
   const addActionLabel = isBackup ? "Add to Backup" : "Add to Transfer";
   const addedLabel = isBackup ? "Added to backup" : "Added to transfer";
@@ -216,6 +343,7 @@ export function InlineItemSelector({
                 onAdd={handleRequestAdd}
                 addActionLabel={addActionLabel}
                 addedLabel={addedLabel}
+                selectionApi={selectionApi}
               />
             </div>
             {!isBackup && (
@@ -308,9 +436,9 @@ export function InlineItemSelector({
           <h3 className="text-sm font-medium">
             {isBackup ? "Items to Back Up" : "Selected Items"}
           </h3>
-          {items.length > 0 && (
+          {totalItemCount > 0 && (
             <Badge colorScheme="primary" size="sm">
-              {items.length}
+              {totalItemCount}
             </Badge>
           )}
         </div>
@@ -320,8 +448,8 @@ export function InlineItemSelector({
             <AlertTriangle className="size-4" />
             <AlertDescription>
               {overlaps.size === 1
-                ? "1 selected item is"
-                : `${overlaps.size} selected items are`}{" "}
+                ? "1 selected entry is"
+                : `${overlaps.size} selected entries are`}{" "}
               already covered by an ancestor with{" "}
               <strong>Item &amp; Descendants</strong> scope and will be{" "}
               {isBackup
@@ -352,21 +480,79 @@ export function InlineItemSelector({
               <span />
             </div>
 
-            {items.map((item, index) => (
+            {items.map((item, index) => {
+              const path = getSelectionPath(item);
+              const group = item.kind === "children" ? item : null;
+              const includedCount = group ? getIncludedChildPaths(group).length : 0;
+              const exclusionsOpen = group ? openExclusions.has(group.parentPath) : false;
+              return (
               <div
-                key={index}
+                key={`${item.kind}:${path}`}
                 className="flex flex-col md:grid md:grid-cols-[1fr_170px_190px_36px] gap-3 items-start md:items-center p-3 md:p-0 border md:border-0 rounded-lg md:rounded-none"
               >
                 {/* Path (read-only display) */}
                 <div className="w-full flex flex-col gap-1 min-w-0">
-                  <code className="font-mono text-sm truncate bg-muted/50 px-2 py-1.5 rounded border text-muted-foreground">
-                    {item.itemPath}
-                  </code>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <code className="flex-1 min-w-0 font-mono text-sm truncate bg-muted/50 px-2 py-1.5 rounded border text-muted-foreground">
+                      {group ? `${path}/*` : path}
+                    </code>
+                    {group && (
+                      <Badge colorScheme="primary" size="sm" className="shrink-0">
+                        {includedCount} of {group.childPaths.length} children
+                      </Badge>
+                    )}
+                  </div>
+                  {group && group.excludedPaths.length > 0 && (
+                    <div className="text-xs">
+                      <button
+                        type="button"
+                        className="flex items-center gap-1 text-muted-foreground hover:text-foreground"
+                        onClick={() => toggleExclusionsOpen(group.parentPath)}
+                        aria-expanded={exclusionsOpen}
+                      >
+                        <ChevronDown
+                          className={cn(
+                            "size-3 transition-transform",
+                            !exclusionsOpen && "-rotate-90",
+                          )}
+                        />
+                        {group.excludedPaths.length} excluded
+                      </button>
+                      {exclusionsOpen && (
+                        <ul className="mt-1 ml-4 space-y-0.5">
+                          {group.excludedPaths.map((excludedPath) => (
+                            <li key={excludedPath} className="flex items-center gap-2">
+                              <span className="truncate line-through text-muted-foreground">
+                                {lastSegment(excludedPath)}
+                              </span>
+                              <button
+                                type="button"
+                                className="flex items-center gap-1 text-primary hover:underline shrink-0"
+                                onClick={() =>
+                                  toggleChildExclusion(group.parentPath, excludedPath)
+                                }
+                              >
+                                <Undo2 className="size-3" />
+                                Include
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  )}
+                  {group && includedCount === 0 && (
+                    <span className="flex items-center gap-1 text-xs text-danger-fg">
+                      <AlertTriangle className="size-3 shrink-0" />
+                      Every child is excluded, so nothing from this folder will be{" "}
+                      {isBackup ? "backed up" : "transferred"}.
+                    </span>
+                  )}
                   {overlaps.has(index) && (
                     <span className="flex items-center gap-1 text-xs text-warning-fg">
                       <AlertTriangle className="size-3 shrink-0" />
                       Covered by{" "}
-                      <code className="font-mono">{items[overlaps.get(index)!].itemPath}</code>
+                      <code className="font-mono">{overlaps.get(index)}</code>
                     </span>
                   )}
                 </div>
@@ -439,7 +625,8 @@ export function InlineItemSelector({
                   </Button>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </>
         )}
       </div>
@@ -468,14 +655,28 @@ export function InlineItemSelector({
       </div>
 
       {/* Add-item modal */}
-      <Dialog open={!!addModalNode} onOpenChange={(open) => !open && setAddModalNode(null)}>
+      <Dialog open={!!addModal} onOpenChange={(open) => !open && setAddModal(null)}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>{addActionLabel}</DialogTitle>
-            {addModalNode && (
+            <DialogTitle>
+              {addModal?.mode === "children"
+                ? `Add all children of ${addModal.node.name}`
+                : addActionLabel}
+            </DialogTitle>
+            {addModal && (
               <code className="font-mono text-xs text-muted-foreground break-all">
-                {addModalNode.path}
+                {addModal.mode === "children" ? `${addModal.node.path}/*` : addModal.node.path}
               </code>
+            )}
+            {addModal?.mode === "children" && (
+              <p className="text-sm text-muted-foreground">
+                Adds the {addModal.childPaths.length} item
+                {addModal.childPaths.length !== 1 ? "s" : ""} directly under{" "}
+                <span className="font-medium text-foreground">{addModal.node.name}</span>,
+                without {addModal.node.name} itself. The scope and merge strategy
+                below apply to each of them. You can exclude individual items
+                afterwards from the tree.
+              </p>
             )}
           </DialogHeader>
 
@@ -537,12 +738,14 @@ export function InlineItemSelector({
           </div>
 
           <DialogFooter>
-            <Button variant="outline" onClick={() => setAddModalNode(null)}>
+            <Button variant="outline" onClick={() => setAddModal(null)}>
               Cancel
             </Button>
             <Button onClick={handleConfirmAdd}>
               <Check className="size-4 mr-1.5" />
-              {addActionLabel}
+              {addModal?.mode === "children"
+                ? `Add ${addModal.childPaths.length} item${addModal.childPaths.length !== 1 ? "s" : ""}`
+                : addActionLabel}
             </Button>
           </DialogFooter>
         </DialogContent>

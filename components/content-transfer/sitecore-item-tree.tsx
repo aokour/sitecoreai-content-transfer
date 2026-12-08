@@ -16,6 +16,9 @@ import {
   File,
   Folder,
   FolderOpen,
+  ListPlus,
+  Undo2,
+  X,
 } from "lucide-react";
 import { useEffect } from "react";
 
@@ -93,6 +96,24 @@ function LoadMoreRow({
   );
 }
 
+/** Optional hooks into the item selection, used by the source pane to offer
+ *  "Add all children" on folders and include/exclude toggles on the children
+ *  of such a group. All path-based so rows stay cheap to render. */
+export interface TreeSelectionApi {
+  /** Adds every (source-side) child of `node` as one group. */
+  onAddAllChildren: (node: DualTreeNode, childPaths: string[]) => void;
+  /** Non-null when `path` is the parent of a children group. */
+  getChildGroup: (path: string) => { included: number; total: number } | null;
+  /** Non-null when `path` is a member of a children group. */
+  getChildGroupMembership: (
+    path: string,
+  ) => { parentPath: string; excluded: boolean } | null;
+  onToggleChildExclusion: (parentPath: string, childPath: string) => void;
+  /** True when `path` itself is added with Item & Descendants scope, which
+   *  already covers all its children. */
+  isAddedWithDescendants: (path: string) => boolean;
+}
+
 interface DualTreeRowProps {
   node: DualTreeNode;
   side: "source" | "destination";
@@ -111,6 +132,7 @@ interface DualTreeRowProps {
   onAdd?: (node: DualTreeNode) => void;
   addActionLabel: string;
   addedLabel: string;
+  selectionApi?: TreeSelectionApi;
 }
 
 function DualTreeRow({
@@ -131,6 +153,7 @@ function DualTreeRow({
   onAdd,
   addActionLabel,
   addedLabel,
+  selectionApi,
 }: DualTreeRowProps) {
   const isExpanded = expandedPaths.has(node.path);
   const icon = useSitecoreIcon(node.icon);
@@ -139,6 +162,10 @@ function DualTreeRow({
   const nodeError = getError(node.path, side);
   const isSelected = selectedPath === node.path;
   const isAlreadyAdded = side === "source" && existingPaths.includes(node.path);
+  const sourceApi = side === "source" ? selectionApi : undefined;
+  const childGroup = sourceApi?.getChildGroup(node.path) ?? null;
+  const membership = sourceApi?.getChildGroupMembership(node.path) ?? null;
+  const isExcluded = membership?.excluded ?? false;
 
   // Ghost: item doesn't exist on this side
   const isGhost =
@@ -169,12 +196,36 @@ function DualTreeRow({
     onAdd?.(node);
   }
 
-  const templateLabel =
-    node.template?.name &&
-    node.template.name !== "Node" &&
-    node.template.name !== "Folder"
-      ? node.template.name
-      : null;
+  // Source-side children of this node, as currently loaded.
+  const sourceChildPaths =
+    children?.filter((c) => c.existsInSource).map((c) => c.path) ?? [];
+  const canAddAllChildren =
+    !!sourceApi &&
+    !isGhost &&
+    isExpanded &&
+    !childGroup &&
+    sourceChildPaths.length > 0 &&
+    !sourceApi.isAddedWithDescendants(node.path);
+  // Adding from a partially loaded list would silently miss the rest.
+  const hasUnloadedChildren = hasMoreChildren(node.path);
+
+  function handleAddAllChildren(e: React.MouseEvent) {
+    e.stopPropagation();
+    if (hasUnloadedChildren) return;
+    sourceApi?.onAddAllChildren(node, sourceChildPaths);
+  }
+
+  function handleToggleExclusion(e: React.MouseEvent) {
+    e.stopPropagation();
+    if (membership) {
+      sourceApi?.onToggleChildExclusion(membership.parentPath, node.path);
+    }
+  }
+
+  // Hover actions: always laid out (opacity-toggled, not mounted on hover) so
+  // revealing them doesn't reflow the row.
+  const hoverActionClass =
+    "shrink-0 inline-flex h-6 px-2 text-xs opacity-0 pointer-events-none transition-opacity group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto";
 
   return (
     <>
@@ -273,9 +324,39 @@ function DualTreeRow({
         </span>
 
         {/* Name */}
-        <span className={cn("flex-1 truncate font-medium", isGhost && "text-muted-foreground/60")}>
+        <span
+          className={cn(
+            "flex-1 truncate font-medium",
+            isGhost && "text-muted-foreground/60",
+            isExcluded && "line-through text-muted-foreground",
+          )}
+        >
           {node.name}
         </span>
+
+        {/* Group-member toggle: exclude an included child, or restore an
+            excluded one. Replaces the per-item Add button for these rows. */}
+        {membership && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="ghost"
+                size="sm"
+                className={cn(hoverActionClass, "px-1.5")}
+                onClick={handleToggleExclusion}
+                aria-label={isExcluded ? "Include this item" : "Exclude this item"}
+              >
+                {isExcluded ? <Undo2 className="size-3.5" /> : <X className="size-3.5" />}
+                {isExcluded ? "Include" : "Exclude"}
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>
+              {isExcluded
+                ? "Include this item with the rest of its siblings"
+                : "Leave this item out of the group"}
+            </TooltipContent>
+          </Tooltip>
+        )}
 
         {/* Already-added indicator (source side only) */}
         {isAlreadyAdded && (
@@ -285,14 +366,53 @@ function DualTreeRow({
           />
         )}
 
-        {/* Add action — revealed on hover, source side only. Always laid out
-            (opacity-toggled, not hidden/inline-flex-toggled) so appearing on
-            hover doesn't reflow/shift the row. */}
-        {onAdd && side === "source" && !isGhost && !isAlreadyAdded && (
+        {/* Excluded-from-group indicator */}
+        {isExcluded && (
+          <X
+            className="shrink-0 size-3.5 text-muted-foreground"
+            aria-label="Excluded"
+          />
+        )}
+
+        {/* Children-group summary on the parent row */}
+        {childGroup && (
+          <Badge colorScheme="primary" size="sm" className="shrink-0">
+            {childGroup.included} of {childGroup.total} children
+          </Badge>
+        )}
+
+        {/* Add all children — on expanded folders whose children are loaded */}
+        {canAddAllChildren && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              {/* Wrapper keeps the tooltip working while the button is disabled */}
+              <span className={cn(hoverActionClass, "h-auto px-0")}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-6 px-2 text-xs"
+                  disabled={hasUnloadedChildren}
+                  onClick={handleAddAllChildren}
+                >
+                  <ListPlus className="size-3.5" />
+                  Add all children
+                </Button>
+              </span>
+            </TooltipTrigger>
+            <TooltipContent>
+              {hasUnloadedChildren
+                ? 'Load all children first (use "Load more" below)'
+                : `Add the ${sourceChildPaths.length} items directly under ${node.name}, without ${node.name} itself`}
+            </TooltipContent>
+          </Tooltip>
+        )}
+
+        {/* Add action — revealed on hover, source side only. */}
+        {onAdd && side === "source" && !isGhost && !isAlreadyAdded && !membership && (
           <Button
             variant="outline"
             size="sm"
-            className="shrink-0 inline-flex h-6 px-2 text-xs opacity-0 pointer-events-none transition-opacity group-hover:opacity-100 group-hover:pointer-events-auto"
+            className={hoverActionClass}
             onClick={handleAdd}
           >
             {addActionLabel}
@@ -313,16 +433,6 @@ function DualTreeRow({
           />
         )}
 
-        {/* Template badge — same opacity-toggle reasoning as the Add button above */}
-        {templateLabel && !isGhost && (
-          <Badge
-            colorScheme="neutral"
-            size="sm"
-            className="shrink-0 inline-flex opacity-0 transition-opacity group-hover:opacity-100"
-          >
-            {templateLabel}
-          </Badge>
-        )}
       </div>
 
       {/* Children — suppressed on a hard error for this side; the error+retry
@@ -350,6 +460,7 @@ function DualTreeRow({
               onAdd={onAdd}
               addActionLabel={addActionLabel}
               addedLabel={addedLabel}
+              selectionApi={selectionApi}
             />
           ))}
         </>
@@ -400,6 +511,8 @@ export interface DualTreePaneProps {
   addActionLabel?: string;
   /** Accessible label for a source row that has already been added. */
   addedLabel?: string;
+  /** Group selection hooks ("Add all children", exclude/include). Source pane only. */
+  selectionApi?: TreeSelectionApi;
 }
 
 export function DualTreePane({
@@ -419,6 +532,7 @@ export function DualTreePane({
   onAdd,
   addActionLabel = "Add to Transfer",
   addedLabel = "Added to transfer",
+  selectionApi,
 }: DualTreePaneProps) {
   // Trigger initial load of the root on mount
   useEffect(() => {
@@ -518,6 +632,7 @@ export function DualTreePane({
           onAdd={onAdd}
           addActionLabel={addActionLabel}
           addedLabel={addedLabel}
+          selectionApi={selectionApi}
         />
       ))}
       {hasMoreChildren(rootPath) && (

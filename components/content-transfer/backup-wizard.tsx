@@ -1,7 +1,6 @@
 "use client";
 
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   CardContent,
@@ -26,10 +25,9 @@ import {
   archiveFileName,
   formatBytes,
 } from "@/lib/backup-archive";
-import type { DataTreeItem } from "@/lib/content-transfer";
+import type { ItemSelection } from "@/lib/content-transfer";
 import {
-  MERGE_STRATEGY_OPTIONS,
-  SCOPE_OPTIONS,
+  compileDataTrees,
   getEnvironmentId,
   getEnvironmentLabel,
   getEnvironmentTenantId,
@@ -41,6 +39,7 @@ import { AddLocalEnvironmentButton } from "./add-local-environment-button";
 import { DockerIcon } from "./docker-icon";
 import { EnvironmentOptionLabel } from "./environment-badge";
 import { InlineItemSelector } from "./inline-item-selector";
+import { ItemSelectionSummary } from "./item-selection-summary";
 import {
   TransferProgressDisplay,
   type ProgressStep,
@@ -84,7 +83,9 @@ export function BackupWizard({ initialSourceId }: BackupWizardProps) {
     initialSourceId ?? null,
   );
   const [label, setLabel] = useState("");
-  const [dataTrees, setDataTrees] = useState<DataTreeItem[]>([]);
+  const [selections, setSelections] = useState<ItemSelection[]>([]);
+  // What actually gets sent to the API — "children" groups expanded.
+  const dataTrees = useMemo(() => compileDataTrees(selections), [selections]);
 
   const environments = useEnvironments();
   const marketplaceEnvs = environments.filter((e) => e.kind === "marketplace");
@@ -284,8 +285,8 @@ export function BackupWizard({ initialSourceId }: BackupWizardProps) {
       {currentStep === 1 && (
         <CardContent className="mx-auto w-full max-w-6xl">
           <InlineItemSelector
-            items={dataTrees}
-            onChange={setDataTrees}
+            items={selections}
+            onChange={setSelections}
             sourceContextId={sourceId}
             destinationContextId={null}
             sourceEnvName={
@@ -323,35 +324,7 @@ export function BackupWizard({ initialSourceId }: BackupWizardProps) {
               </code>
             </div>
 
-            <div className="rounded-lg border p-4 space-y-3">
-              <div className="flex items-center justify-between">
-                <h4 className="text-sm font-medium">Content Items</h4>
-                <Badge colorScheme="neutral" size="sm">
-                  {dataTrees.length} item{dataTrees.length !== 1 ? "s" : ""}
-                </Badge>
-              </div>
-              <div className="space-y-2">
-                {dataTrees.map((item, i) => (
-                  <div
-                    key={i}
-                    className="flex flex-wrap items-center gap-2 text-sm"
-                  >
-                    <code className="text-xs bg-muted px-1.5 py-0.5 rounded font-mono">
-                      {item.itemPath}
-                    </code>
-                    <Badge colorScheme="primary" size="sm">
-                      {SCOPE_OPTIONS.find((s) => s.value === item.scope)
-                        ?.label ?? item.scope}
-                    </Badge>
-                    <Badge colorScheme="neutral" size="sm">
-                      {MERGE_STRATEGY_OPTIONS.find(
-                        (s) => s.value === item.mergeStrategy,
-                      )?.label ?? item.mergeStrategy}
-                    </Badge>
-                  </div>
-                ))}
-              </div>
-            </div>
+            <ItemSelectionSummary selections={selections} />
 
             <Alert variant="warning">
               <AlertDescription>

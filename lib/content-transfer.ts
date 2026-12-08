@@ -32,6 +32,61 @@ export interface DataTreeItem {
   mergeStrategy: MergeStrategy;
 }
 
+/**
+ * What the user picked in the item selector. The Content Transfer API has no
+ * notion of exclusions, so a "children" group (every direct child of a folder,
+ * minus the ones the user unticked) only exists in the UI; it is expanded into
+ * one DataTreeItem per included child by compileDataTrees() when the
+ * transfer/backup config is built. The parent folder itself is never included.
+ */
+export type ItemSelection =
+  | ({ kind: "item" } & DataTreeItem)
+  | {
+      kind: "children";
+      parentPath: string;
+      /** Snapshot of the parent's source-side children at the time of adding. */
+      childPaths: string[];
+      excludedPaths: string[];
+      /** Applied to each included child. */
+      scope: TransferScope;
+      mergeStrategy: MergeStrategy;
+    };
+
+export type ChildrenSelection = Extract<ItemSelection, { kind: "children" }>;
+
+/** The children of a group that are still included. */
+export function getIncludedChildPaths(group: ChildrenSelection): string[] {
+  const excluded = new Set(group.excludedPaths);
+  return group.childPaths.filter((p) => !excluded.has(p));
+}
+
+/** Flattens UI selections into the DataTreeItem[] the API accepts. Duplicate
+ *  paths are dropped (first occurrence wins). */
+export function compileDataTrees(selections: ItemSelection[]): DataTreeItem[] {
+  const seen = new Set<string>();
+  const out: DataTreeItem[] = [];
+  const push = (item: DataTreeItem) => {
+    if (seen.has(item.itemPath)) return;
+    seen.add(item.itemPath);
+    out.push(item);
+  };
+  for (const sel of selections) {
+    if (sel.kind === "item") {
+      push({ itemPath: sel.itemPath, scope: sel.scope, mergeStrategy: sel.mergeStrategy });
+    } else {
+      for (const path of getIncludedChildPaths(sel)) {
+        push({ itemPath: path, scope: sel.scope, mergeStrategy: sel.mergeStrategy });
+      }
+    }
+  }
+  return out;
+}
+
+/** Stable key / display path for a selection. */
+export function getSelectionPath(sel: ItemSelection): string {
+  return sel.kind === "item" ? sel.itemPath : sel.parentPath;
+}
+
 export interface TransferConfig {
   transferId: string;
   label: string;
@@ -235,25 +290,4 @@ export function getPhaseColorScheme(phase: TransferPhase): StatusColorScheme {
 
 export function generateTransferId(): string {
   return crypto.randomUUID();
-}
-
-/**
- * Returns a Map<coveredIndex, coveringIndex> for items where one entry's path
- * is a descendant of another entry that has ItemAndDescendants scope.
- */
-export function findOverlaps(items: DataTreeItem[]): Map<number, number> {
-  const covered = new Map<number, number>();
-  for (let i = 0; i < items.length; i++) {
-    for (let j = 0; j < items.length; j++) {
-      if (i === j) continue;
-      if (
-        items[j].scope === "ItemAndDescendants" &&
-        items[i].itemPath.startsWith(items[j].itemPath + "/")
-      ) {
-        covered.set(i, j);
-        break;
-      }
-    }
-  }
-  return covered;
 }

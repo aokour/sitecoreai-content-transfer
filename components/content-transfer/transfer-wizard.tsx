@@ -2,7 +2,6 @@
 
 import { ContentTransferMark } from "@/components/app-brand";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -16,21 +15,21 @@ import { Stepper } from "@/components/ui/stepper";
 import { Timeline } from "@/components/ui/timeline";
 import { EnvironmentSelector } from "./environment-selector";
 import { InlineItemSelector } from "./inline-item-selector";
+import { ItemSelectionSummary } from "./item-selection-summary";
 import { TransferProgressDisplay } from "./transfer-progress";
 import { useContentTransfer } from "@/hooks/use-content-transfer";
 import { useEnvironments } from "@/hooks/use-environments";
-import type { DataTreeItem } from "@/lib/content-transfer";
+import type { ItemSelection } from "@/lib/content-transfer";
 import {
+  compileDataTrees,
   generateTransferId,
   getEnvironmentId,
   getEnvironmentLabel,
-  MERGE_STRATEGY_OPTIONS,
-  SCOPE_OPTIONS,
 } from "@/lib/content-transfer";
 import { ArrowLeft, ArrowRight, RotateCcw } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 const STEPS = [
   { label: "Environments", description: "Select source & destination" },
@@ -38,46 +37,6 @@ const STEPS = [
   { label: "Review", description: "Confirm your transfer" },
   { label: "Progress", description: "Live transfer status" },
 ];
-
-/** Selected item paths with their scope and merge strategy. */
-function TransferItemsSummary({ items }: { items: DataTreeItem[] }) {
-  return (
-    <div className="rounded-lg border p-4 space-y-3">
-      <div className="flex items-center justify-between">
-        <h4 className="text-sm font-medium">Content Items</h4>
-        <Badge colorScheme="neutral" size="sm">
-          {items.length} item{items.length !== 1 ? "s" : ""}
-        </Badge>
-      </div>
-      <div className="space-y-2">
-        {items.map((item) => {
-          const scopeLabel =
-            SCOPE_OPTIONS.find((s) => s.value === item.scope)?.label ??
-            item.scope;
-          const strategyLabel =
-            MERGE_STRATEGY_OPTIONS.find((s) => s.value === item.mergeStrategy)
-              ?.label ?? item.mergeStrategy;
-          return (
-            <div
-              key={item.itemPath}
-              className="flex flex-wrap items-center gap-2 text-sm"
-            >
-              <code className="text-xs bg-muted px-1.5 py-0.5 rounded font-mono">
-                {item.itemPath}
-              </code>
-              <Badge colorScheme="primary" size="sm">
-                {scopeLabel}
-              </Badge>
-              <Badge colorScheme="neutral" size="sm">
-                {strategyLabel}
-              </Badge>
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
 
 interface TransferWizardProps {
   initialSourceId?: string | null;
@@ -119,7 +78,9 @@ export function TransferWizard({
     initialDestinationId ?? null,
   );
   const [label, setLabel] = useState("");
-  const [dataTrees, setDataTrees] = useState<DataTreeItem[]>([]);
+  const [selections, setSelections] = useState<ItemSelection[]>([]);
+  // What actually gets sent to the API — "children" groups expanded.
+  const dataTrees = useMemo(() => compileDataTrees(selections), [selections]);
 
   // ── Derived environment info ──────────────────────────────────────────────
   const environments = useEnvironments();
@@ -358,8 +319,8 @@ export function TransferWizard({
             <>
               <CardContent>
                 <InlineItemSelector
-                  items={dataTrees}
-                  onChange={setDataTrees}
+                  items={selections}
+                  onChange={setSelections}
                   sourceContextId={sourceId}
                   destinationContextId={destinationId}
                   sourceEnvName={
@@ -420,7 +381,7 @@ export function TransferWizard({
                 )}
 
                 {/* Items */}
-                <TransferItemsSummary items={dataTrees} />
+                <ItemSelectionSummary selections={selections} />
               </CardContent>
             </>
           )}
@@ -453,7 +414,7 @@ export function TransferWizard({
                 )}
 
                 {/* Items */}
-                <TransferItemsSummary items={dataTrees} />
+                <ItemSelectionSummary selections={selections} />
               </CardContent>
             </>
           )}

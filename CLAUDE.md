@@ -5,50 +5,90 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Commands
 
 ```bash
-npm run dev       # Start dev server at https://localhost:3000
-npm run build     # Production build
-npm run start     # Start production server
-npm run lint      # Run ESLint
+npm run dev             # Start dev server (plain `next dev`, http://localhost:3000)
+npm run build           # Production build
+npm run start           # Start production server
+npm run lint            # Run ESLint
+npm run verify:archive  # Round-trip check of the backup archive format (scripts/verify-backup-archive.ts)
 ```
 
-> The app uses `https://localhost:3000` (not http). `@/*` resolves to the repo root (tsconfig path alias).
+> `@/*` resolves to the repo root (tsconfig path alias). Build-time flags live in `.env.local` (git-ignored) — see Feature Flags.
 
 ## Architecture
 
-This is a **Next.js 16 app-router** application for transferring content between SitecoreAI environments. All orchestration runs **entirely in the browser** — there is no server-side persistence or database. API calls go directly to SitecoreAI via the Marketplace SDK. (`app/api/**` exists only as empty, git-untracked scaffolding directories — no `route.ts` files, no real backend routes.)
+A **Next.js 16 app-router** Sitecore Marketplace app (runs inside the SitecoreAI portal iframe) for moving content between SitecoreAI environments via the **Content Transfer API**. All orchestration runs **entirely in the browser** — no backend, no database. (`app/api/**` exists only as empty, git-untracked scaffolding directories — no `route.ts` files.)
 
-### Core Flow
+Three workflows, all launched from the **Dashboard** (`app/(marketplace)/page.tsx`):
 
-**Dashboard** (`app/page.tsx`) → environment quick-launch → **Transfer Wizard** (`app/transfer/new/page.tsx`, all client-side in `components/content-transfer/transfer-wizard.tsx`)
+1. **Transfer** — source environment → destination environment, live
+2. **Backup** — source environment → downloadable ZIP archive
+3. **Restore** — ZIP archive → destination environment
 
-There is no separate transfer-detail route — the wizard is a single page driven by `currentStep` (0-3):
-0. **Environments** — select source and destination tenants
+### Routes
+
+- `app/(marketplace)/` — route group wrapped in `MarketplaceProvider` (SDK handshake) by its `layout.tsx`:
+  - `page.tsx` — Dashboard
+  - `transfer/new/` → `components/content-transfer/transfer-wizard.tsx`
+  - `backup/new/` → `backup-wizard.tsx`
+  - `restore/new/` → `restore-wizard.tsx`
+- `app/diagnostics/download/` and `app/diagnostics/local-docker/` — standalone pages **outside** the marketplace group (no SDK handshake) so they can be opened directly in the Marketplace iframe to test, respectively, whether a backup can reach disk and whether a direct `fetch()` to a local Docker instance clears CORS.
+- `app/privacy/`, `app/terms/` — static pages.
+
+### Wizards
+
+Each wizard is a single page driven by `currentStep`, rendered through the shared `wizard-shell.tsx`. Transfer (0-3):
+0. **Environments** — select source and destination
 1. **Items** — pick item paths via the dual tree, scope (item only vs. item + descendants), and merge strategy
 2. **Review** — confirm configuration
-3. **Progress** — kicks off the transfer on entry and polls to completion/failure in place (`useContentTransfer`)
+3. **Progress** — kicks off the run on entry and polls to completion/failure in place
 
-No transfer history is persisted anywhere (no localStorage, no `TransferRecord` type) — leaving the progress step abandons that transfer's state.
+Backup and restore follow the same shape (progress at step 3). No history is persisted — leaving the progress step abandons that run's state.
+
+### Environment Client Layer (`lib/environment-client/`)
+
+`EnvironmentClient` (`types.ts`) abstracts "however we talk to one environment": a `graphql()` method plus a `ContentTransferTransport` (create transfer, status, get/save chunk, complete chunk set, consume file, blob state, delete). Each instance is bound to exactly one side (source XOR destination), so one run can mix transport kinds (e.g. cloud source → local Docker destination).
+
+- `marketplace-client.ts` — via the Marketplace SDK PostMessage bridge
+- `local-docker-client.ts` — direct browser `fetch()` to a local Docker instance; auth is a bearer token pasted by the user (`docker-auth.ts`). Note: its "start transfer"/consume call is not yet verified end-to-end against a real container.
+- `local-docker-storage.ts` — localStorage CRUD for registered Docker environments (the app's **only** localStorage use); dispatches a custom in-tab change event since the native `storage` event only fires in other tabs
+- `resolve.ts` — `resolveEnvironmentClient(entry, sdkClient)` is the single dispatch point on `entry.kind`
+
+Transports only report the outcome of a single attempt. **All retry, backoff, polling and error-message logic lives in `lib/content-transfer-primitives.ts`**, shared by transfer, backup and restore (poll every 3s, max 120 attempts = 6 min; chunk get/save retried 3× with exponential backoff from 2s).
+
+### Binary Chunks — Critical
+
+Chunks are passed as `Blob` objects (not `ArrayBuffer`) and **must be forwarded 1:1** between `getChunk` and `saveChunk` — never re-slice, wrap or re-encode them. Chunk size is decided by the source's packaging; the first chunk of a set carries a header, media chunks are compressed, content chunks are encrypted. Media vs. content are separate sub-transfers and `isMedia` must be passed to `saveChunk`.
+
+### Backup Archive (`lib/backup-archive.ts`)
+
+ZIP (via `@zip.js/zip.js`, every entry STORED, web workers disabled for the iframe) containing `manifest.json` (`BackupManifest`, `BACKUP_FORMAT_VERSION`) plus one entry per raw chunk. The manifest preserves the media/content split, original transfer ids and data trees, and the source tenant id (used to warn on restoring into the origin). Saving prefers `showSaveFilePicker` with fallbacks (`SAVE_STRATEGY_LABELS`). Since archive payloads are opaque, the restore preview (`use-restore-preview.ts`) is built from the manifest plus a live query per root path against the destination. Run `npm run verify:archive` after changing the format.
 
 ### Key Hooks (`hooks/`)
 
-- **`use-content-transfer.ts`** — orchestrates the entire transfer lifecycle in 5 phases: Creating → Preparing (polls source until packaged) → Transferring (streams binary chunks source→destination) → Importing (polls destination until imported) → Completed/Failed
-- **`use-transfer-status.ts`** — polls transfer status every 3 seconds, 6-minute timeout
+- **`use-content-transfer.ts`** — transfer lifecycle: creating → preparing (poll source until packaged) → transferring (chunks source→destination) → importing (poll destination) → completed/failed
+- **`use-content-backup.ts`** — creating → preparing → downloading → archiving → completed/failed
+- **`use-content-restore.ts`** — reading → transferring (upload chunks; cancellable) → importing (assemble + consume; not cancellable) → completed/failed
+- **`use-restore-preview.ts`** — per-root-path destination state for an archive before restoring
 - **`use-dual-tree.ts`** — drives the side-by-side source/destination item tree picker. Fetches children from both environments in parallel per path, merging into `DualTreeNode[]` flagged `existsInSource`/`existsInDestination`/`isDifferent` (via `__Revision`/`__Updated`). Paginates 1000 items/page per side with cursors tracked in a ref, only refetching sides with more pages. Distinguishes hard errors (whole side query failed) from partial errors (GraphQL null-propagated a single broken item) per path/side; retry is a manual refetch.
-- **`use-item-fields.ts`** — fetches all fields for an item from both environments via GraphQL and builds a `FieldComparison[]` diff (flags standard `__`-prefixed fields), powering `item-field-comparison.tsx`
-- **`use-environments.ts`** — thin wrapper reading `appContext.resourceAccess` into `ResourceAccessEntry[]`
-
-### Binary Chunk Streaming
-
-The transfer streams binary data as `Blob` objects (not `ArrayBuffer`) to preserve integrity. Chunks are assembled on the destination side. This is a critical detail when modifying the transfer logic.
+- **`use-item-fields.ts`** — fetches all fields for an item from both environments and builds a `FieldComparison[]` diff (flags standard `__`-prefixed fields), powering `item-field-comparison.tsx`
+- **`use-environments.ts`** — reads `appContext.resourceAccess` into `ResourceAccessEntry[]`
+- **`use-local-docker-environments.ts`** / **`use-docker-connection-status.ts`** — Docker environment registry (React wrapper over localStorage) and a once-per-session connectivity check
+- **`use-transfer-status.ts`** — standalone status poller; currently unused (polling is in `content-transfer-primitives.ts`)
 
 ### Types and Constants
 
-Shared types (`TransferConfig`, `TransferPhase`, `DataTreeItem`, `ResourceAccessEntry`, etc.) and constants (polling intervals, merge strategies, scope options) are in `lib/content-transfer.ts`.
+Shared types (`TransferConfig`, `TransferPhase`, `DataTreeItem`, `EnvironmentEntry` = `MarketplaceEnvironmentEntry | LocalDockerEnvironmentEntry`, etc.) and constants (scope/merge-strategy options, phase labels, `ACTIVE_PHASES`) are in `lib/content-transfer.ts`. `TransferPhase` covers all three workflows (`downloading`/`archiving` are backup-only, `reading` is restore-only).
+
+The item selector works on `ItemSelection[]`, not `DataTreeItem[]`: either a single item, or a `"children"` group (every direct child of a folder, minus `excludedPaths`; the folder itself is never included). The API has no exclusions, so the wizards call `compileDataTrees(selections)` to expand groups into one `DataTreeItem` per included child when building the transfer/backup config.
+
+### Feature Flags (`lib/feature-flags.ts`)
+
+`LOCAL_DOCKER_ENABLED` ← `NEXT_PUBLIC_ENABLE_LOCAL_DOCKER === "true"`, off by default. Inlined at build time — restart the dev server after changing it. Using a Docker instance as a *destination* also requires an Azure Blob Storage connection string configured on that container.
 
 ### Sitecore Marketplace SDK
 
-The SDK client and app context are provided via React Context in `components/providers/marketplace.tsx`. Access via the `useMarketplace` hook. SDK documentation is in `docs/Sitecore_XMC_MARKETPLACE_SDK_GUIDE.md`.
+The SDK client and app context are provided via React Context in `components/providers/marketplace.tsx`; access them with `useMarketplaceClient()` and `useAppContext()`. SDK documentation is in `docs/Sitecore_XMC_MARKETPLACE_SDK_GUIDE.md`.
 
 ### UI
 
-shadcn/ui components (Radix UI + Tailwind) live in `components/ui/`. The style is "new-york". Add new shadcn components with `npx shadcn@latest add <component>`. Transfer-specific components are in `components/content-transfer/` (notably `sitecore-item-tree.tsx` / `sitecore-tree-picker.tsx` for the dual tree, `item-field-comparison.tsx`).
+shadcn/ui components (Radix UI + Tailwind v4) live in `components/ui/`. The style is "new-york". Add new shadcn components with `npx shadcn@latest add <component>`. Workflow components are in `components/content-transfer/` (notably `sitecore-item-tree.tsx` / `sitecore-tree-picker.tsx` for the dual tree, `item-field-comparison.tsx`, `environment-quick-launch.tsx`, `local-environment-settings.tsx`). Branding (Americaneagle.com) is in `components/app-brand.tsx` and `components/AeLogo*.tsx`.
