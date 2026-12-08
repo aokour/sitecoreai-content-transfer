@@ -170,14 +170,26 @@ function summarizePartialErrors(errors: GraphQLError[], badCount: number): strin
 
 // ── Merge helpers ──────────────────────────────────────────────────────────
 
+// Ordering: the Authoring GraphQL `children` field already returns items in
+// content-tree order (__Sortorder plus the parent's subitem sorting rule), so
+// that order is preserved rather than re-sorted. Source order is the base;
+// destination-only (ghost) items are slotted in right after the sibling they
+// follow in the destination's own order, so they sit next to their neighbours.
+
 function mergeNodes(
   sourceNodes: RawTreeNode[],
   destNodes: RawTreeNode[],
 ): DualTreeNode[] {
   const byItemId = new Map<string, DualTreeNode>();
+  // Source items, in API order.
+  const ordered: DualTreeNode[] = [];
+  // Ghost items to insert after a given itemId (null = before everything).
+  const ghostsAfter = new Map<string | null, DualTreeNode[]>();
 
   for (const n of sourceNodes) {
-    byItemId.set(n.itemId, {
+    // Duplicate itemIds can't normally occur; keep the first if they do.
+    if (byItemId.has(n.itemId)) continue;
+    const node: DualTreeNode = {
       itemId: n.itemId,
       name: n.name,
       path: n.path,
@@ -190,9 +202,14 @@ function mergeNodes(
       sourceUpdatedBy: n.updatedBy?.value,
       sourceRevision: n.revision?.value,
       isDifferent: false,
-    });
+    };
+    byItemId.set(n.itemId, node);
+    ordered.push(node);
   }
 
+  // The last destination node already placed in the merged list — ghosts are
+  // inserted after it.
+  let anchor: string | null = null;
   for (const n of destNodes) {
     const existing = byItemId.get(n.itemId);
     if (existing) {
@@ -214,8 +231,10 @@ function mergeNodes(
         const dstUpd = n.updated?.value;
         existing.isDifferent = !!srcUpd && !!dstUpd && srcUpd !== dstUpd;
       }
+      // Anchor only on source-backed items, which have a fixed slot.
+      if (existing.existsInSource) anchor = existing.itemId;
     } else {
-      byItemId.set(n.itemId, {
+      const ghost: DualTreeNode = {
         itemId: n.itemId,
         name: n.name,
         path: n.path,
@@ -228,20 +247,21 @@ function mergeNodes(
         destUpdatedBy: n.updatedBy?.value,
         destRevision: n.revision?.value,
         isDifferent: false,
-      });
+      };
+      byItemId.set(n.itemId, ghost);
+      const bucket = ghostsAfter.get(anchor);
+      if (bucket) bucket.push(ghost);
+      else ghostsAfter.set(anchor, [ghost]);
     }
   }
 
-  // Sort: items that exist on both sides first, then source-only, then dest-only;
-  // within each group sort alphabetically by name.
-  return [...byItemId.values()].sort((a, b) => {
-    const aScore =
-      a.existsInSource && a.existsInDestination ? 0 : a.existsInSource ? 1 : 2;
-    const bScore =
-      b.existsInSource && b.existsInDestination ? 0 : b.existsInSource ? 1 : 2;
-    if (aScore !== bScore) return aScore - bScore;
-    return a.name.localeCompare(b.name);
-  });
+  const result: DualTreeNode[] = [...(ghostsAfter.get(null) ?? [])];
+  for (const node of ordered) {
+    result.push(node);
+    const ghosts = ghostsAfter.get(node.itemId);
+    if (ghosts) result.push(...ghosts);
+  }
+  return result;
 }
 
 // ── Per-side fetch ───────────────────────────────────────────────────────────
