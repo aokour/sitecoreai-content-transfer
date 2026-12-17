@@ -3,11 +3,14 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "predev": "node scripts/extract-sitecore-icons.ts --if-changed",
     "dev": "next dev",
+    "prebuild": "node scripts/extract-sitecore-icons.ts --if-changed",
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "verify:archive": "node scripts/verify-backup-archive.ts"
+    "verify:archive": "node scripts/verify-backup-archive.ts",
+    "icons:extract": "node scripts/extract-sitecore-icons.ts"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",

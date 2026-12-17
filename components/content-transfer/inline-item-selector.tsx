@@ -45,6 +45,7 @@ import { useMemo, useState } from "react";
 import { cn } from "@/lib/utils";
 import { ItemFieldComparison } from "./item-field-comparison";
 import { DualTreePane, type TreeSelectionApi } from "./sitecore-item-tree";
+import { TemplateNamesToggle } from "./template-names-toggle";
 
 const TREE_ROOT = "/sitecore";
 
@@ -283,6 +284,9 @@ export function InlineItemSelector({
             </span>
           </>
         )}
+        {/* View option for the trees below — sits with the legend, which
+            already describes how rows are drawn. */}
+        <TemplateNamesToggle className="ml-auto" />
       </div>
 
       {/* Column headers */}
