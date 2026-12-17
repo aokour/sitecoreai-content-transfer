@@ -84,11 +84,23 @@ export function useContentBackup() {
     }
   }, [client]);
 
+  /**
+   * Resolves "dismissed" when the user closed the save dialog before choosing
+   * a location — nothing was started, so the caller should stay where it is.
+   * Otherwise resolves "started" once the run has ended (any outcome).
+   */
   const startBackup = useCallback(
-    async (config: BackupConfig) => {
+    async (
+      config: BackupConfig,
+      opts: {
+        /** Fires once a save location exists, before any network work. */
+        onSaveLocationChosen?: () => void;
+      } = {},
+    ): Promise<"dismissed" | "started"> => {
       // Guard against React StrictMode's double-invocation.
-      if (isRunningRef.current) return;
+      if (isRunningRef.current) return "started";
       isRunningRef.current = true;
+      let saveLocationChosen = false;
 
       abortRef.current = false;
       setError(null);
@@ -138,7 +150,7 @@ export function useContentBackup() {
         setPhase("failed");
         setError("Could not resolve the selected source environment.");
         isRunningRef.current = false;
-        return;
+        return "started";
       }
       const sourceTransport = resolveEnvironmentClient(
         sourceEnv,
@@ -149,6 +161,8 @@ export function useContentBackup() {
         // The save dialog must be opened from the user's click, so the archive
         // is created before any network work begins.
         archive = await createArchiveWriter(name);
+        saveLocationChosen = true;
+        opts.onSaveLocationChosen?.();
         log("Start", `Archive opened via "${archive.strategy}" — ${name}`);
 
         const author = await readAuthor();
@@ -337,10 +351,17 @@ export function useContentBackup() {
 
         const aborted = abortRef.current;
         const dismissed = err instanceof DOMException && err.name === "AbortError";
-        if (aborted || dismissed) {
-          log("Abort", "Backup was cancelled");
+        if (dismissed && !saveLocationChosen) {
+          // The save dialog was closed: nothing ran, nothing to report.
+          log("Abort", "Save dialog dismissed — backup not started");
           setPhase("idle");
           setProgress(0);
+          setDetail(null);
+          return "dismissed";
+        }
+        if (aborted || dismissed) {
+          log("Abort", "Backup was cancelled");
+          setPhase("cancelled");
           setDetail(null);
         } else {
           logError("Error", "Backup failed", err);
@@ -350,9 +371,15 @@ export function useContentBackup() {
       } finally {
         isRunningRef.current = false;
       }
+      return "started";
     },
     [client, environments, readAuthor],
   );
+
+  /** Stops the backup. Always safe: a backup only reads from the source. */
+  const cancel = useCallback(() => {
+    abortRef.current = true;
+  }, []);
 
   const reset = useCallback(() => {
     abortRef.current = true;
@@ -379,6 +406,7 @@ export function useContentBackup() {
       phase === "downloading" ||
       phase === "archiving",
     startBackup,
+    cancel,
     reset,
   };
 }

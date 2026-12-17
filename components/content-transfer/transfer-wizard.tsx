@@ -12,15 +12,16 @@ import {
 } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { Stepper } from "@/components/ui/stepper";
-import { Timeline } from "@/components/ui/timeline";
 import { EnvironmentSelector } from "./environment-selector";
 import { InlineItemSelector } from "./inline-item-selector";
+import { CancelRunButton } from "./cancel-run-button";
 import { DashboardLink, useBeforeUnloadGuard } from "./dashboard-link";
 import { ItemSelectionSummary } from "./item-selection-summary";
+import { RouteTimeline } from "./route-timeline";
 import { RunOutcome } from "./run-outcome";
 import { WriteConfirmDialog } from "./write-confirm-dialog";
 import { TransferReview } from "./transfer-review";
-import { TransferProgressDisplay } from "./transfer-progress";
+import { RunTechnicalDetails, TransferProgressDisplay } from "./transfer-progress";
 import { useContentTransfer } from "@/hooks/use-content-transfer";
 import { useEnvironments } from "@/hooks/use-environments";
 import type { ItemSelection } from "@/lib/content-transfer";
@@ -64,6 +65,8 @@ export function TransferWizard({
     failedAt,
     unconfirmedCount,
     keepWatching,
+    cancel,
+    cancellable,
     reset,
   } = useContentTransfer();
 
@@ -174,7 +177,9 @@ export function TransferWizard({
         ? "Transfer failed"
         : phase === "unconfirmed"
           ? "Transfer handed off"
-          : "Transfer in progress";
+          : phase === "cancelled"
+            ? "Transfer cancelled"
+            : "Transfer in progress";
 
   // ── Navigation ────────────────────────────────────────────────────────────
   // Leaving Review never starts the run directly: it goes through the
@@ -232,41 +237,10 @@ export function TransferWizard({
               Transfer Route
             </p>
             <div className="rounded-md border bg-muted/30 p-3">
-              <Timeline.Root size="sm">
-                <Timeline.Item>
-                  <Timeline.Separator>
-                    <Timeline.Indicator
-                      size="sm"
-                      className="size-2 bg-primary"
-                    />
-                    <Timeline.Connector />
-                  </Timeline.Separator>
-                  <Timeline.Content className="gap-0.5 pb-2">
-                    <Timeline.Description className="text-[10px] font-semibold uppercase tracking-wide text-primary">
-                      Source
-                    </Timeline.Description>
-                    <Timeline.Title className="text-xs font-medium break-words">
-                      {getEnvironmentLabel(sourceEnv)}
-                    </Timeline.Title>
-                  </Timeline.Content>
-                </Timeline.Item>
-                <Timeline.Item>
-                  <Timeline.Separator>
-                    <Timeline.Indicator
-                      size="sm"
-                      className="size-2 bg-success-fg"
-                    />
-                  </Timeline.Separator>
-                  <Timeline.Content className="gap-0.5">
-                    <Timeline.Description className="text-[10px] font-semibold uppercase tracking-wide text-success-fg">
-                      Destination
-                    </Timeline.Description>
-                    <Timeline.Title className="text-xs font-medium break-words">
-                      {getEnvironmentLabel(destEnv)}
-                    </Timeline.Title>
-                  </Timeline.Content>
-                </Timeline.Item>
-              </Timeline.Root>
+              <RouteTimeline
+                fromName={getEnvironmentLabel(sourceEnv)}
+                toName={getEnvironmentLabel(destEnv)}
+              />
             </div>
           </div>
         )}
@@ -307,6 +281,22 @@ export function TransferWizard({
               {currentStep === 2 ? "Start Transfer…" : "Next"}
               {currentStep !== 2 && <ArrowRight className="size-4 ml-2" />}
             </Button>
+          )}
+
+          {/* Cancel while it is still safe; afterwards the card explains why
+              the run has to finish. */}
+          {currentStep === 3 && isRunning && cancellable && (
+            <CancelRunButton
+              runNoun="transfer"
+              onCancel={cancel}
+              confirmDescription={
+                <>
+                  Nothing has been imported into {destinationName} yet, so
+                  cancelling now leaves it unchanged. You can start the
+                  transfer again afterwards.
+                </>
+              }
+            />
           )}
 
           {/* Step 3 completion actions */}
@@ -436,10 +426,16 @@ export function TransferWizard({
                 <TransferProgressDisplay
                   phase={phase}
                   progress={progress}
-                  chunkSetsMetadata={chunkSetsMetadata}
-                  transferId={transferId}
                   stoppedAt={failedAt}
                 />
+
+                {isRunning && !cancellable && (
+                  <p role="status" className="text-sm text-muted-foreground">
+                    Importing into {destinationName}. This step has to finish
+                    once it starts, so it can&apos;t be cancelled. Keep this tab
+                    open.
+                  </p>
+                )}
 
                 <RunOutcome
                   phase={phase}
@@ -448,12 +444,21 @@ export function TransferWizard({
                   error={error}
                   importStarted={importStarted}
                   unconfirmedCount={unconfirmedCount}
+                  completedSummary={
+                    <p>
+                      {dataTrees.length} path{dataTrees.length !== 1 ? "s" : ""}{" "}
+                      from{" "}
+                      <span className="font-medium">{sourceName}</span> imported
+                      into{" "}
+                      <span className="font-medium">{destinationName}</span>.
+                    </p>
+                  }
                   actions={
-                    phase === "failed" ? (
+                    phase === "failed" || phase === "cancelled" ? (
                       <>
                         <Button size="sm" onClick={retry}>
                           <RotateCcw className="size-4 mr-2" />
-                          Try again
+                          {phase === "cancelled" ? "Start again" : "Try again"}
                         </Button>
                         <Button size="sm" variant="outline" onClick={editSetup}>
                           <Pencil className="size-4 mr-2" />
@@ -466,6 +471,11 @@ export function TransferWizard({
                       </Button>
                     ) : null
                   }
+                />
+
+                <RunTechnicalDetails
+                  chunkSetsMetadata={chunkSetsMetadata}
+                  transferId={transferId}
                 />
 
                 {/* Label */}
@@ -489,14 +499,11 @@ export function TransferWizard({
         onOpenChange={setConfirmOpen}
         onConfirm={confirmStart}
         title={`Write to ${destinationName}?`}
+        route={{ fromName: sourceName, toName: destinationName }}
         description={
           <>
             {dataTrees.length} path{dataTrees.length !== 1 ? "s" : ""} will be
-            copied from{" "}
-            <span className="font-medium text-foreground">{sourceName}</span>{" "}
-            into{" "}
-            <span className="font-medium text-foreground">{destinationName}</span>
-            . This can&apos;t be undone from this app.
+            copied. This can&apos;t be undone from this app.
           </>
         }
         destructivePaths={selections

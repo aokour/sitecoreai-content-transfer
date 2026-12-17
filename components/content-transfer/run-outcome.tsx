@@ -58,13 +58,15 @@ interface RunOutcomeProps {
   /** Whether any package reached the destination's importer before the end. */
   importStarted?: boolean;
   unconfirmedCount?: number;
+  /** What a successful run produced, shown on "completed". */
+  completedSummary?: ReactNode;
   /** Next-step buttons for this outcome. */
   actions?: ReactNode;
 }
 
 /**
- * How a run ended, for the three endings that need explaining: failed,
- * cancelled, and handed off but unconfirmed. Each says what it means for the
+ * How a run ended: completed (with a summary), failed, cancelled, or handed
+ * off but unconfirmed. Each says what it means for the
  * destination, so a run never ends in an ambiguous state.
  */
 export function RunOutcome({
@@ -74,8 +76,20 @@ export function RunOutcome({
   error,
   importStarted = false,
   unconfirmedCount = 0,
+  completedSummary,
   actions,
 }: RunOutcomeProps) {
+  if (phase === "completed" && completedSummary) {
+    return (
+      <Alert variant="success" role="status">
+        <AlertDescription className="space-y-2">
+          {completedSummary}
+          {actions && <div className="flex flex-wrap gap-2 pt-1">{actions}</div>}
+        </AlertDescription>
+      </Alert>
+    );
+  }
+
   if (phase === "failed") {
     const described = describeRunError(error ?? "");
     return (
@@ -123,8 +137,9 @@ export function RunOutcome({
         <AlertTitle>The {runNoun} was cancelled</AlertTitle>
         <AlertDescription className="space-y-3">
           <p>
-            It stopped before anything was imported
-            {destinationName ? `, so ${destinationName} is unchanged` : ""}.
+            {destinationName
+              ? `It stopped before anything was imported, so ${destinationName} is unchanged.`
+              : "It stopped before the archive was finished, so no usable backup was saved. If a file appeared in your save location, it's incomplete and can be deleted."}
           </p>
           {actions && <div className="flex flex-wrap gap-2 pt-1">{actions}</div>}
         </AlertDescription>

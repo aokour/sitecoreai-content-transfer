@@ -13,6 +13,7 @@ import {
 import { Checkbox } from "@/components/ui/checkbox";
 import { AlertTriangle } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
+import { RouteTimeline } from "./route-timeline";
 
 interface WriteConfirmDialogProps {
   open: boolean;
@@ -20,7 +21,9 @@ interface WriteConfirmDialogProps {
   onConfirm: () => void;
   /** e.g. "Write to QA?" / "Restore into QA?" */
   title: string;
-  /** One sentence restating what will be written where. */
+  /** Where content is read from and written to, drawn as a route. */
+  route: { fromLabel?: string; fromName: string; toName: string };
+  /** One short sentence: how much is written and that it can't be undone. */
   description: ReactNode;
   /** Paths set to Override Tree. Non-empty means an acknowledgement is required. */
   destructivePaths: string[];
@@ -41,6 +44,7 @@ export function WriteConfirmDialog({
   onOpenChange,
   onConfirm,
   title,
+  route,
   description,
   destructivePaths,
   destructiveExplanation,
@@ -72,10 +76,20 @@ export function WriteConfirmDialog({
       >
         <AlertDialogHeader>
           <AlertDialogTitle className="pb-2">{title}</AlertDialogTitle>
-          <AlertDialogDescription className="text-sm text-muted-foreground">
-            {description}
-          </AlertDialogDescription>
         </AlertDialogHeader>
+
+        <div className="rounded-md border bg-muted/30 px-4 py-3">
+          <RouteTimeline
+            size="md"
+            fromLabel={route.fromLabel}
+            fromName={route.fromName}
+            toName={route.toName}
+          />
+        </div>
+
+        <AlertDialogDescription className="text-sm text-muted-foreground">
+          {description}
+        </AlertDialogDescription>
 
         {hasDestructive && (
           <div className="space-y-3 rounded-md border p-3 text-sm">

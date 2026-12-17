@@ -51,6 +51,11 @@ export function useContentTransfer() {
   const [failedAt, setFailedAt] = useState<TransferPhase | null>(null);
   const [unconfirmedCount, setUnconfirmedCount] = useState(0);
   const abortRef = useRef(false);
+  // Once a chunk set is assembled on the destination, stopping would strand a
+  // package that nothing imports or cleans up (the same rule as restore), so
+  // cancellation is refused from that point on.
+  const criticalRef = useRef(false);
+  const [cancellable, setCancellable] = useState(true);
   // Prevents two concurrent startTransfer calls (e.g. React StrictMode double-effect)
   const isRunningRef = useRef(false);
   const phaseRef = useRef<TransferPhase>("idle");
@@ -71,7 +76,7 @@ export function useContentTransfer() {
   }
 
   const logger = { log, logWarn, logError };
-  const shouldAbort = () => abortRef.current;
+  const shouldAbort = () => abortRef.current && !criticalRef.current;
 
   // ── Single sub-transfer orchestration ────────────────────────────────────
   // Runs Steps 1–5 for one sub-transfer config.
@@ -103,7 +108,7 @@ export function useContentTransfer() {
     );
     log(`Step1${label}`, `✓ Transfer created on source`);
 
-    if (abortRef.current) throw new Error("Transfer aborted");
+    if (shouldAbort()) throw new Error("Transfer aborted");
 
     // ── Step 2: Poll until source finishes packaging ───────────────────
     enterPhase("preparing");
@@ -130,7 +135,7 @@ export function useContentTransfer() {
     );
 
     for (const [csIndex, chunkSet] of chunkSets.entries()) {
-      if (abortRef.current) throw new Error("Transfer aborted");
+      if (shouldAbort()) throw new Error("Transfer aborted");
       log(
         `Step3${label}`,
         `Processing chunk set ${csIndex + 1}/${chunkSets.length} — ChunkSetId=${chunkSet.ChunkSetId} ChunkCount=${chunkSet.ChunkCount}`,
@@ -142,7 +147,7 @@ export function useContentTransfer() {
       // (no re-chunking, no re-encoding; first chunk carries a header, media
       // is compressed, content is encrypted).
       for (let chunkIndex = 0; chunkIndex < chunkSet.ChunkCount; chunkIndex++) {
-        if (abortRef.current) throw new Error("Transfer aborted");
+        if (shouldAbort()) throw new Error("Transfer aborted");
 
         const chunkBlob = await getChunkWithRetry(sourceTransport, {
           transferId: subConfig.transferId,
@@ -178,6 +183,8 @@ export function useContentTransfer() {
       }
 
       // 3b: Signal completion of this chunk set → get assembled file name
+      criticalRef.current = true;
+      setCancellable(false);
       const fileName = await completeChunkSet(destinationTransport, {
         transferId: subConfig.transferId,
         chunksetId: chunkSet.ChunkSetId,
@@ -297,6 +304,8 @@ export function useContentTransfer() {
       isRunningRef.current = true;
 
       abortRef.current = false;
+      criticalRef.current = false;
+      setCancellable(true);
       setError(null);
       setProgress(0);
       setChunkSetsMetadata([]);
@@ -373,7 +382,7 @@ export function useContentTransfer() {
           i,
           { subConfig, isMedia, label },
         ] of subTransfers.entries()) {
-          if (abortRef.current) throw new Error("Transfer aborted");
+          if (shouldAbort()) throw new Error("Transfer aborted");
           const progressOffset = i * progressShare;
           try {
             await runSingleTransfer(
@@ -414,10 +423,11 @@ export function useContentTransfer() {
           log("Done", `✓ Transfer complete — transferId=${config.transferId}`);
         }
       } catch (err) {
-        if (abortRef.current) {
+        // A cancel is only honoured before anything was assembled on the
+        // destination, so reaching here means the destination is unchanged.
+        if (abortRef.current && !criticalRef.current) {
           log("Abort", "Transfer was cancelled by user");
-          enterPhase("idle");
-          setProgress(0);
+          enterPhase("cancelled");
         } else {
           logError("Error", "Transfer failed", err);
           setFailedAt(phaseRef.current);
@@ -425,12 +435,21 @@ export function useContentTransfer() {
           setError(err instanceof Error ? err.message : "Transfer failed");
         }
       } finally {
+        criticalRef.current = false;
+        setCancellable(true);
         isRunningRef.current = false;
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [sdkClient, environments],
   );
+
+  /** Requests cancellation. Refused once a package is being assembled. */
+  const cancel = useCallback(() => {
+    if (criticalRef.current) return false;
+    abortRef.current = true;
+    return true;
+  }, []);
 
   const deleteTransfer = useCallback(
     async (tid: string, sourceContextId: string) => {
@@ -505,6 +524,8 @@ export function useContentTransfer() {
     failedAt,
     unconfirmedCount,
     keepWatching,
+    cancel,
+    cancellable,
     isRunning:
       phase === "creating" ||
       phase === "preparing" ||

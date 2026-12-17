@@ -19,7 +19,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
 import { useContentRestore } from "@/hooks/use-content-restore";
 import { useEnvironments } from "@/hooks/use-environments";
@@ -49,23 +48,15 @@ import { DockerIcon } from "./docker-icon";
 import { EnvironmentOptionLabel } from "./environment-badge";
 import { RestorePreview } from "./restore-preview";
 import {
+  RunTechnicalDetails,
   TransferProgressDisplay,
   type ProgressStep,
 } from "./transfer-progress";
 import { DashboardLink } from "./dashboard-link";
+import { CancelRunButton } from "./cancel-run-button";
 import { RunOutcome } from "./run-outcome";
 import { WriteConfirmDialog } from "./write-confirm-dialog";
 import { WizardEnvironmentPanel, WizardShell } from "./wizard-shell";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
 
 const STEPS = [
   { label: "Archive", description: "Choose a backup file" },
@@ -98,7 +89,6 @@ export function RestoreWizard() {
     unconfirmedCount,
     keepWatching,
   } = useContentRestore();
-  const [cancelConfirmOpen, setCancelConfirmOpen] = useState(false);
 
   const [currentStep, setCurrentStep] = useState(0);
   const [file, setFile] = useState<File | null>(null);
@@ -272,16 +262,20 @@ export function RestoreWizard() {
             </Button>
           )}
 
-          {/* Once the import starts the button disappears; the warning in the
-              card explains why it can't be stopped. */}
+          {/* Once the import starts the button disappears; the card explains
+              why it can't be stopped. */}
           {currentStep === 4 && isRunning && cancellable && (
-            <Button
-              variant="outline"
-              className="w-full"
-              onClick={() => setCancelConfirmOpen(true)}
-            >
-              Cancel restore
-            </Button>
+            <CancelRunButton
+              runNoun="restore"
+              onCancel={cancel}
+              confirmDescription={
+                <>
+                  Nothing has been imported into {destName} yet, so cancelling
+                  now leaves it unchanged. You can start the restore again
+                  afterwards.
+                </>
+              }
+            />
           )}
 
           {currentStep === 4 &&
@@ -645,18 +639,14 @@ export function RestoreWizard() {
               phase={phase}
               progress={progress}
               detail={detail}
-              chunkSetsMetadata={chunkSetsMetadata}
-              transferId={null}
               steps={RESTORE_PROGRESS_STEPS}
             />
 
             {isRunning && !cancellable && (
-              <Alert variant="warning">
-                <AlertDescription>
-                  Importing into {destName}. This step has to finish once it
-                  starts, so it can&apos;t be cancelled. Keep this tab open.
-                </AlertDescription>
-              </Alert>
+              <p role="status" className="text-sm text-muted-foreground">
+                Importing into {destName}. This step has to finish once it
+                starts, so it can&apos;t be cancelled. Keep this tab open.
+              </p>
             )}
 
             <RunOutcome
@@ -666,6 +656,19 @@ export function RestoreWizard() {
               error={error}
               importStarted={importStarted}
               unconfirmedCount={unconfirmedCount}
+              completedSummary={
+                <>
+                  <p>
+                    {dataTrees.length} path{dataTrees.length !== 1 ? "s" : ""}{" "}
+                    restored into{" "}
+                    <span className="font-medium">{destName}</span>.
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    Sitecore keeps the imported package on {destName} as part
+                    of its import history.
+                  </p>
+                </>
+              }
               actions={
                 phase === "failed" || phase === "cancelled" ? (
                   <>
@@ -686,19 +689,11 @@ export function RestoreWizard() {
               }
             />
 
-            {phase === "completed" && (
-              <>
-                <Separator />
-                <Alert variant="success">
-                  <AlertDescription>
-                    Restore complete. The imported package remains on {destName}{" "}
-                    as a retained source file — Sitecore keeps it for import
-                    history and it cannot be removed through the Marketplace
-                    SDK.
-                  </AlertDescription>
-                </Alert>
-              </>
-            )}
+            <RunTechnicalDetails
+              chunkSetsMetadata={chunkSetsMetadata}
+              transferId={null}
+            />
+
           </CardContent>
         </>
       )}
@@ -710,21 +705,15 @@ export function RestoreWizard() {
           startAndAdvance();
         }}
         title={`Restore into ${destName}?`}
+        route={{
+          fromLabel: "Backup",
+          fromName: manifest?.sourceTenantName ?? file?.name ?? "Backup archive",
+          toName: destName,
+        }}
         description={
           <>
-            {dataTrees.length} path{dataTrees.length !== 1 ? "s" : ""} from the
-            backup
-            {manifest?.sourceTenantName ? (
-              <>
-                {" "}of{" "}
-                <span className="font-medium text-foreground">
-                  {manifest.sourceTenantName}
-                </span>
-              </>
-            ) : null}{" "}
-            will be imported into{" "}
-            <span className="font-medium text-foreground">{destName}</span>.
-            This can&apos;t be undone from this app.
+            {dataTrees.length} path{dataTrees.length !== 1 ? "s" : ""} will be
+            imported. This can&apos;t be undone from this app.
           </>
         }
         destructivePaths={destructivePaths}
@@ -739,29 +728,6 @@ export function RestoreWizard() {
         confirmLabel="Start Restore"
       />
 
-      <AlertDialog open={cancelConfirmOpen} onOpenChange={setCancelConfirmOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle className="pb-2">Cancel this restore?</AlertDialogTitle>
-            <AlertDialogDescription className="text-sm text-muted-foreground">
-              Nothing has been imported into {destName} yet, so cancelling now
-              leaves it unchanged. You can start the restore again afterwards.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter className="pt-2">
-            <AlertDialogCancel>Keep restoring</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => {
-                // The import may have started while the dialog was open; the
-                // hook refuses the cancel then, and the card says why.
-                cancel();
-              }}
-            >
-              Cancel restore
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </WizardShell>
   );
 }

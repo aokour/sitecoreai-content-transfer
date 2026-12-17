@@ -1,7 +1,11 @@
 "use client";
 
 import { Progress } from "@/components/ui/progress";
-import { Separator } from "@/components/ui/separator";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
 import { Spinner } from "@/components/ui/spinner";
 import {
   Table,
@@ -13,7 +17,7 @@ import {
 } from "@/components/ui/table";
 import type { ChunkSetMetadata, TransferPhase } from "@/lib/content-transfer";
 import { TRANSFER_PHASE_LABELS, isActivePhase } from "@/lib/content-transfer";
-import { Ban, CheckCircle2, Clock, XCircle } from "lucide-react";
+import { Ban, CheckCircle2, ChevronRight, Clock, XCircle } from "lucide-react";
 
 export interface ProgressStep {
   key: TransferPhase;
@@ -31,8 +35,6 @@ const TRANSFER_STEPS: ProgressStep[] = [
 interface TransferProgressProps {
   phase: TransferPhase;
   progress: number;
-  chunkSetsMetadata: ChunkSetMetadata[];
-  transferId: string | null;
   /** Overrides the step breakdown so backup and restore can show their own
    *  phases. Defaults to the transfer sequence. */
   steps?: ProgressStep[];
@@ -46,8 +48,6 @@ interface TransferProgressProps {
 export function TransferProgressDisplay({
   phase,
   progress,
-  chunkSetsMetadata,
-  transferId,
   steps = TRANSFER_STEPS,
   detail,
   stoppedAt,
@@ -75,11 +75,6 @@ export function TransferProgressDisplay({
           <p className="font-medium">{TRANSFER_PHASE_LABELS[phase]}</p>
           {detail && (
             <p className="text-xs text-muted-foreground">{detail}</p>
-          )}
-          {transferId && (
-            <p className="text-xs text-muted-foreground font-mono">
-              ID: {transferId}
-            </p>
           )}
         </div>
       </div>
@@ -153,12 +148,48 @@ export function TransferProgressDisplay({
         })}
       </div>
 
-      {/* Chunk sets metadata */}
+    </div>
+  );
+}
+
+/**
+ * What was packaged, as one plain line, with the IDs behind it collapsed.
+ * Rendered after the run's outcome so the result reads first.
+ */
+export function RunTechnicalDetails({
+  chunkSetsMetadata,
+  transferId,
+}: {
+  chunkSetsMetadata: ChunkSetMetadata[];
+  transferId: string | null;
+}) {
+  const totalItems = chunkSetsMetadata.reduce(
+    (sum, cs) => sum + (cs.TotalItemCount ?? 0),
+    0,
+  );
+  if (chunkSetsMetadata.length === 0 && !transferId) return null;
+
+  return (
+    <div className="space-y-2">
       {chunkSetsMetadata.length > 0 && (
-        <>
-          <Separator />
-          <div className="space-y-3">
-            <h4 className="text-sm font-medium">Chunk Sets</h4>
+        <p className="text-xs text-muted-foreground">
+          {totalItems.toLocaleString()} item{totalItems !== 1 ? "s" : ""} in{" "}
+          {chunkSetsMetadata.length} package
+          {chunkSetsMetadata.length !== 1 ? "s" : ""}
+        </p>
+      )}
+      <Collapsible>
+        <CollapsibleTrigger className="group flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
+          <ChevronRight className="size-3.5 transition-transform group-data-[state=open]:rotate-90" />
+          Technical details
+        </CollapsibleTrigger>
+        <CollapsibleContent className="mt-2 space-y-2">
+          {transferId && (
+            <p className="text-xs text-muted-foreground font-mono">
+              Transfer ID: {transferId}
+            </p>
+          )}
+          {chunkSetsMetadata.length > 0 && (
             <Table>
               <TableHeader>
                 <TableRow>
@@ -171,9 +202,7 @@ export function TransferProgressDisplay({
                 {chunkSetsMetadata.map((cs) => (
                   <TableRow key={cs.ChunkSetId}>
                     <TableCell className="font-mono text-xs">
-                      {cs.ChunkSetId.length > 20
-                        ? `${cs.ChunkSetId.slice(0, 8)}...${cs.ChunkSetId.slice(-4)}`
-                        : cs.ChunkSetId}
+                      {cs.ChunkSetId}
                     </TableCell>
                     <TableCell className="text-right">{cs.ChunkCount}</TableCell>
                     <TableCell className="text-right">
@@ -183,9 +212,9 @@ export function TransferProgressDisplay({
                 ))}
               </TableBody>
             </Table>
-          </div>
-        </>
-      )}
+          )}
+        </CollapsibleContent>
+      </Collapsible>
     </div>
   );
 }

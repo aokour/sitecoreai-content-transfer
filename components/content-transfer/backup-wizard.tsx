@@ -9,6 +9,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
+import { Spinner } from "@/components/ui/spinner";
 import {
   Select,
   SelectContent,
@@ -41,9 +42,11 @@ import { EnvironmentOptionLabel } from "./environment-badge";
 import { InlineItemSelector } from "./inline-item-selector";
 import { ItemSelectionSummary } from "./item-selection-summary";
 import {
+  RunTechnicalDetails,
   TransferProgressDisplay,
   type ProgressStep,
 } from "./transfer-progress";
+import { CancelRunButton } from "./cancel-run-button";
 import { DashboardLink } from "./dashboard-link";
 import { RunOutcome } from "./run-outcome";
 import { WizardEnvironmentPanel, WizardShell } from "./wizard-shell";
@@ -78,10 +81,15 @@ export function BackupWizard({ initialSourceId }: BackupWizardProps) {
     delivery,
     fileName,
     isRunning,
+    cancel,
     reset,
   } = useContentBackup();
 
   const [currentStep, setCurrentStep] = useState(0);
+  // True while the browser's save dialog is open.
+  const [awaitingSave, setAwaitingSave] = useState(false);
+  // The last attempt ended with the save dialog closed.
+  const [saveDismissed, setSaveDismissed] = useState(false);
   const [sourceId, setSourceId] = useState<string | null>(
     initialSourceId ?? null,
   );
@@ -116,16 +124,35 @@ export function BackupWizard({ initialSourceId }: BackupWizardProps) {
 
   // The save dialog can only be opened from a user gesture, so the backup is
   // started by the button rather than by an effect on entering the last step.
+  // The wizard only moves to the progress step once a save location exists,
+  // so closing the save dialog leaves the user on Review with nothing lost.
   async function startAndAdvance() {
     if (!sourceId || !sourceEnv) return;
-    setCurrentStep(3);
-    await startBackup({
-      label: label.trim() || "Content Backup",
-      sourceContextId: sourceId,
-      sourceTenantId: getEnvironmentTenantId(sourceEnv),
-      sourceTenantName: getEnvironmentLabel(sourceEnv),
-      dataTrees,
-    });
+    setSaveDismissed(false);
+    setAwaitingSave(true);
+    const result = await startBackup(
+      {
+        label: label.trim() || "Content Backup",
+        sourceContextId: sourceId,
+        sourceTenantId: getEnvironmentTenantId(sourceEnv),
+        sourceTenantName: getEnvironmentLabel(sourceEnv),
+        dataTrees,
+      },
+      {
+        onSaveLocationChosen: () => {
+          setAwaitingSave(false);
+          setCurrentStep(3);
+        },
+      },
+    );
+    setAwaitingSave(false);
+    if (result === "dismissed") {
+      setSaveDismissed(true);
+      setCurrentStep(2);
+    } else {
+      // Also covers runs that ended before a location was chosen.
+      setCurrentStep(3);
+    }
   }
 
   function editSetup() {
@@ -141,7 +168,9 @@ export function BackupWizard({ initialSourceId }: BackupWizardProps) {
       ? "Backup saved"
       : phase === "failed"
         ? "Backup failed"
-        : "Creating backup";
+        : phase === "cancelled"
+          ? "Backup cancelled"
+          : "Creating backup";
 
   return (
     <WizardShell
@@ -196,10 +225,16 @@ export function BackupWizard({ initialSourceId }: BackupWizardProps) {
               }
               disabled={
                 (currentStep === 0 && !step0Valid) ||
-                (currentStep === 1 && !step1Valid)
+                (currentStep === 1 && !step1Valid) ||
+                awaitingSave
               }
             >
-              {currentStep === 2 ? (
+              {currentStep === 2 && awaitingSave ? (
+                <>
+                  <Spinner className="size-4 mr-2" />
+                  Choose where to save…
+                </>
+              ) : currentStep === 2 ? (
                 <>
                   <Download className="size-4 mr-2" />
                   Create Backup
@@ -211,6 +246,12 @@ export function BackupWizard({ initialSourceId }: BackupWizardProps) {
                 </>
               )}
             </Button>
+          )}
+
+          {/* A backup only reads from the source, so it can always be
+              stopped without a confirmation. */}
+          {currentStep === 3 && isRunning && (
+            <CancelRunButton runNoun="backup" onCancel={cancel} />
           )}
 
           {currentStep === 3 &&
@@ -361,6 +402,14 @@ export function BackupWizard({ initialSourceId }: BackupWizardProps) {
               Scope and restore behaviour are saved in the backup. A restore
               applies them as they are; only the destination is chosen then.
             </p>
+
+            {saveDismissed && (
+              <p role="status" className="text-sm text-muted-foreground">
+                The save dialog was closed, so nothing was backed up. Choose{" "}
+                <span className="font-medium text-foreground">Create Backup</span>{" "}
+                when you&apos;re ready.
+              </p>
+            )}
           </CardContent>
         </>
       )}
@@ -383,8 +432,6 @@ export function BackupWizard({ initialSourceId }: BackupWizardProps) {
               phase={phase}
               progress={progress}
               detail={detail}
-              chunkSetsMetadata={chunkSetsMetadata}
-              transferId={null}
               steps={BACKUP_PROGRESS_STEPS}
             />
 
@@ -392,12 +439,30 @@ export function BackupWizard({ initialSourceId }: BackupWizardProps) {
               phase={phase}
               runNoun="backup"
               error={error}
+              completedSummary={
+                delivery ? (
+                  <p>
+                    <span className="font-medium">{fileName}</span> is ready
+                    {delivery.sizeBytes
+                      ? ` (${formatBytes(delivery.sizeBytes)})`
+                      : ""}
+                    . Delivered via {SAVE_STRATEGY_LABELS[delivery.strategy]}.
+                    {delivery.redeliver && (
+                      <>
+                        {" "}
+                        If the download did not appear, use{" "}
+                        <span className="font-medium">Save again</span>.
+                      </>
+                    )}
+                  </p>
+                ) : undefined
+              }
               actions={
-                phase === "failed" ? (
+                phase === "failed" || phase === "cancelled" ? (
                   <>
                     <Button size="sm" onClick={startAndAdvance}>
                       <RotateCcw className="size-4 mr-2" />
-                      Try again
+                      {phase === "cancelled" ? "Start again" : "Try again"}
                     </Button>
                     <Button size="sm" variant="outline" onClick={editSetup}>
                       <Pencil className="size-4 mr-2" />
@@ -408,24 +473,10 @@ export function BackupWizard({ initialSourceId }: BackupWizardProps) {
               }
             />
 
-            {phase === "completed" && delivery && (
-              <Alert variant="success">
-                <AlertDescription>
-                  <span className="font-medium">{fileName}</span> is ready
-                  {delivery.sizeBytes
-                    ? ` (${formatBytes(delivery.sizeBytes)})`
-                    : ""}
-                  . Delivered via {SAVE_STRATEGY_LABELS[delivery.strategy]}.
-                  {delivery.redeliver && (
-                    <>
-                      {" "}
-                      If the download did not appear, use{" "}
-                      <span className="font-medium">Save again</span>.
-                    </>
-                  )}
-                </AlertDescription>
-              </Alert>
-            )}
+            <RunTechnicalDetails
+              chunkSetsMetadata={chunkSetsMetadata}
+              transferId={null}
+            />
           </CardContent>
         </>
       )}
