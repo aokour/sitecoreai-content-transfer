@@ -32,7 +32,7 @@ import {
   getEnvironmentLabel,
   getEnvironmentTenantId,
 } from "@/lib/content-transfer";
-import { ArrowLeft, ArrowRight, Download, RotateCcw } from "lucide-react";
+import { ArrowLeft, ArrowRight, Download, Pencil, RotateCcw } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { AddLocalEnvironmentButton } from "./add-local-environment-button";
@@ -44,6 +44,8 @@ import {
   TransferProgressDisplay,
   type ProgressStep,
 } from "./transfer-progress";
+import { DashboardLink } from "./dashboard-link";
+import { RunOutcome } from "./run-outcome";
 import { WizardEnvironmentPanel, WizardShell } from "./wizard-shell";
 
 const STEPS = [
@@ -76,6 +78,7 @@ export function BackupWizard({ initialSourceId }: BackupWizardProps) {
     delivery,
     fileName,
     isRunning,
+    reset,
   } = useContentBackup();
 
   const [currentStep, setCurrentStep] = useState(0);
@@ -125,8 +128,26 @@ export function BackupWizard({ initialSourceId }: BackupWizardProps) {
     });
   }
 
+  function editSetup() {
+    reset();
+    setCurrentStep(1);
+  }
+
+  const hasUnsavedSetup =
+    currentStep < 3 && (selections.length > 0 || currentStep > 0);
+
+  const progressTitle =
+    phase === "completed"
+      ? "Backup saved"
+      : phase === "failed"
+        ? "Backup failed"
+        : "Creating backup";
+
   return (
     <WizardShell
+      runNoun="backup"
+      isRunning={isRunning}
+      hasUnsavedSetup={hasUnsavedSetup}
       title="New Content Backup"
       subtitle="Package content from an environment into a downloadable archive"
       steps={wizardSteps}
@@ -141,19 +162,29 @@ export function BackupWizard({ initialSourceId }: BackupWizardProps) {
       }
       actions={
         <>
-          <Button
-            variant="outline"
-            className="w-full"
-            onClick={
-              currentStep === 3
-                ? () => router.push("/")
-                : () => setCurrentStep((s) => Math.max(s - 1, 0))
-            }
-            disabled={currentStep === 3 && isRunning}
-          >
-            <ArrowLeft className="size-4 mr-2" />
-            {currentStep === 3 ? "Back to Dashboard" : "Back"}
-          </Button>
+          {/* First step: no previous step, so Back leaves for the Dashboard. */}
+          {currentStep === 0 ? (
+            <DashboardLink
+              variant="back-button"
+              isRunning={isRunning}
+              hasUnsavedSetup={hasUnsavedSetup}
+              runNoun="backup"
+            />
+          ) : (
+            <Button
+              variant="outline"
+              className="w-full"
+              onClick={
+                currentStep === 3
+                  ? () => router.push("/")
+                  : () => setCurrentStep((s) => s - 1)
+              }
+              disabled={currentStep === 3 && isRunning}
+            >
+              <ArrowLeft className="size-4 mr-2" />
+              {currentStep === 3 ? "Back to Dashboard" : "Back"}
+            </Button>
+          )}
 
           {currentStep < 3 && (
             <Button
@@ -326,13 +357,10 @@ export function BackupWizard({ initialSourceId }: BackupWizardProps) {
 
             <ItemSelectionSummary selections={selections} />
 
-            <Alert variant="warning">
-              <AlertDescription>
-                Scope and merge strategy are frozen into the package when it is
-                built. A restore replays exactly these settings and cannot
-                change them — only the destination is chosen later.
-              </AlertDescription>
-            </Alert>
+            <p className="text-xs text-muted-foreground">
+              Scope and restore behaviour are saved in the backup. A restore
+              applies them as they are; only the destination is chosen then.
+            </p>
           </CardContent>
         </>
       )}
@@ -341,21 +369,43 @@ export function BackupWizard({ initialSourceId }: BackupWizardProps) {
       {currentStep === 3 && (
         <>
           <CardHeader>
-            <CardTitle>Creating Backup</CardTitle>
+            <CardTitle>{progressTitle}</CardTitle>
             <CardDescription>
-              Content is packaged on the source and streamed into the archive.
-              Do not close this window while the backup is running.
+              {isRunning
+                ? "Content is packaged on the source and streamed into the archive. Keep this tab open until it finishes."
+                : sourceEnv
+                  ? `From ${getEnvironmentLabel(sourceEnv)}`
+                  : null}
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-6">
             <TransferProgressDisplay
               phase={phase}
               progress={progress}
-              error={error}
               detail={detail}
               chunkSetsMetadata={chunkSetsMetadata}
               transferId={null}
               steps={BACKUP_PROGRESS_STEPS}
+            />
+
+            <RunOutcome
+              phase={phase}
+              runNoun="backup"
+              error={error}
+              actions={
+                phase === "failed" ? (
+                  <>
+                    <Button size="sm" onClick={startAndAdvance}>
+                      <RotateCcw className="size-4 mr-2" />
+                      Try again
+                    </Button>
+                    <Button size="sm" variant="outline" onClick={editSetup}>
+                      <Pencil className="size-4 mr-2" />
+                      Edit setup
+                    </Button>
+                  </>
+                ) : null
+              }
             />
 
             {phase === "completed" && delivery && (

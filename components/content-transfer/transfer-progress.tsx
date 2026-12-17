@@ -1,6 +1,5 @@
 "use client";
 
-import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
@@ -13,12 +12,8 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import type { ChunkSetMetadata, TransferPhase } from "@/lib/content-transfer";
-import {
-  TRANSFER_PHASE_LABELS,
-  getPhaseColorScheme,
-  isActivePhase,
-} from "@/lib/content-transfer";
-import { CheckCircle2, XCircle } from "lucide-react";
+import { TRANSFER_PHASE_LABELS, isActivePhase } from "@/lib/content-transfer";
+import { Ban, CheckCircle2, Clock, XCircle } from "lucide-react";
 
 export interface ProgressStep {
   key: TransferPhase;
@@ -36,7 +31,6 @@ const TRANSFER_STEPS: ProgressStep[] = [
 interface TransferProgressProps {
   phase: TransferPhase;
   progress: number;
-  error: string | null;
   chunkSetsMetadata: ChunkSetMetadata[];
   transferId: string | null;
   /** Overrides the step breakdown so backup and restore can show their own
@@ -44,16 +38,19 @@ interface TransferProgressProps {
   steps?: ProgressStep[];
   /** Extra detail rendered under the status header, e.g. the current chunk. */
   detail?: string | null;
+  /** For a failed run: the phase it was in when it stopped. Earlier steps
+   *  show as done and that step as where it stopped. */
+  stoppedAt?: TransferPhase | null;
 }
 
 export function TransferProgressDisplay({
   phase,
   progress,
-  error,
   chunkSetsMetadata,
   transferId,
   steps = TRANSFER_STEPS,
   detail,
+  stoppedAt,
 }: TransferProgressProps) {
   const isActive = isActivePhase(phase);
 
@@ -68,13 +65,14 @@ export function TransferProgressDisplay({
         {phase === "failed" && (
           <XCircle className="size-5 text-danger-fg" />
         )}
+        {phase === "unconfirmed" && (
+          <Clock className="size-5 text-warning-fg" />
+        )}
+        {phase === "cancelled" && (
+          <Ban className="size-5 text-muted-foreground" />
+        )}
         <div className="space-y-1 flex-1">
-          <div className="flex items-center gap-2">
-            <span className="font-medium">{TRANSFER_PHASE_LABELS[phase]}</span>
-            <Badge colorScheme={getPhaseColorScheme(phase)} size="sm">
-              {phase}
-            </Badge>
-          </div>
+          <p className="font-medium">{TRANSFER_PHASE_LABELS[phase]}</p>
           {detail && (
             <p className="text-xs text-muted-foreground">{detail}</p>
           )}
@@ -87,7 +85,7 @@ export function TransferProgressDisplay({
       </div>
 
       {/* Progress bar */}
-      {phase !== "idle" && (
+      {phase !== "idle" && phase !== "cancelled" && (
         <div className="space-y-1.5">
           <div className="flex justify-between text-xs text-muted-foreground">
             <span>Progress</span>
@@ -107,17 +105,27 @@ export function TransferProgressDisplay({
         {steps.map((step) => {
           // Terminal phases sit past every step, so a completed or failed run
           // resolves each box against the sequence it actually ran.
+          // An unconfirmed run is still importing server-side, so it reads as
+          // the last step being in progress rather than everything done.
+          const effectivePhase: TransferPhase =
+            phase === "unconfirmed" ? steps[steps.length - 1].key : phase;
           const phases: TransferPhase[] = [
             ...steps.map((s) => s.key),
             "completed",
             "failed",
+            "cancelled",
           ];
           const stepIndex = phases.indexOf(step.key);
-          const currentIndex = phases.indexOf(phase);
+          const currentIndex = phases.indexOf(effectivePhase);
 
-          let stepStatus: "completed" | "active" | "pending" = "pending";
-          if (phase === "failed" && currentIndex > stepIndex) {
-            stepStatus = "completed";
+          let stepStatus: "completed" | "active" | "pending" | "stopped" =
+            "pending";
+          if (phase === "failed" || phase === "cancelled") {
+            // Only mark progress we actually know about; without a stopping
+            // point the boxes stay neutral rather than claim steps finished.
+            const stopIndex = stoppedAt ? phases.indexOf(stoppedAt) : -1;
+            if (stopIndex >= 0 && stepIndex < stopIndex) stepStatus = "completed";
+            else if (stopIndex === stepIndex) stepStatus = "stopped";
           } else if (phase === "completed") {
             stepStatus = "completed";
           } else if (currentIndex > stepIndex) {
@@ -134,7 +142,9 @@ export function TransferProgressDisplay({
                   ? "border-primary/30 bg-primary/5 text-primary"
                   : stepStatus === "active"
                     ? "border-primary bg-primary/10 text-primary font-medium"
-                    : "border-border text-muted-foreground"
+                    : stepStatus === "stopped"
+                      ? "border-danger-fg/50 bg-danger-bg text-danger-fg font-medium"
+                      : "border-border text-muted-foreground"
               }`}
             >
               {step.label}
@@ -142,14 +152,6 @@ export function TransferProgressDisplay({
           );
         })}
       </div>
-
-      {/* Error */}
-      {error && (
-        <div className="rounded-md border border-danger-fg/30 bg-danger-bg p-3">
-          <p className="text-sm text-danger-fg font-medium">Error</p>
-          <p className="text-sm text-danger-fg mt-1">{error}</p>
-        </div>
-      )}
 
       {/* Chunk sets metadata */}
       {chunkSetsMetadata.length > 0 && (

@@ -19,6 +19,7 @@ import {
   SelectItem,
   SelectTrigger,
 } from "@/components/ui/select";
+import { Kbd } from "@/components/ui/kbd";
 import { Separator } from "@/components/ui/separator";
 import type { DualTreeNode } from "@/hooks/use-dual-tree";
 import { useDualTree } from "@/hooks/use-dual-tree";
@@ -26,7 +27,9 @@ import {
   compileDataTrees,
   getIncludedChildPaths,
   getSelectionPath,
+  isDestructiveStrategy,
   MERGE_STRATEGY_OPTIONS,
+  strategyDescription,
   SCOPE_OPTIONS,
   type ChildrenSelection,
   type ItemSelection,
@@ -259,6 +262,9 @@ export function InlineItemSelector({
   const isBackup = mode === "backup";
   const addActionLabel = isBackup ? "Add to Backup" : "Add to Transfer";
   const addedLabel = isBackup ? "Added to backup" : "Added to transfer";
+  // A backup has no destination yet, so its strategy is framed as what the
+  // restore will do later.
+  const strategyFieldLabel = isBackup ? "When Restored" : "Merge Strategy";
 
   return (
     <div className="space-y-0">
@@ -284,9 +290,17 @@ export function InlineItemSelector({
             </span>
           </>
         )}
+        <span className="hidden lg:flex items-center gap-1 ml-auto">
+          <Kbd>↑</Kbd>
+          <Kbd>↓</Kbd> move
+          <Kbd className="ml-2">→</Kbd> expand
+          <Kbd className="ml-2">Enter</Kbd> preview
+          <Kbd className="ml-2">A</Kbd> add
+        </span>
         {/* View option for the trees below — sits with the legend, which
-            already describes how rows are drawn. */}
-        <TemplateNamesToggle className="ml-auto" />
+            already describes how rows are drawn. The key hint above takes the
+            right edge on wide screens; below lg the toggle does. */}
+        <TemplateNamesToggle className="ml-auto lg:ml-0" />
       </div>
 
       {/* Column headers */}
@@ -348,6 +362,7 @@ export function InlineItemSelector({
                 addActionLabel={addActionLabel}
                 addedLabel={addedLabel}
                 selectionApi={selectionApi}
+                ariaLabel={`${sourceEnvName ?? "Source"} content tree`}
               />
             </div>
             {!isBackup && (
@@ -465,8 +480,8 @@ export function InlineItemSelector({
 
         {items.length === 0 ? (
           <p className="text-sm text-muted-foreground py-3 text-center border rounded-lg border-dashed">
-            Click a source item in the tree above to add it to the{" "}
-            {isBackup ? "backup" : "transfer"}.
+            Choose <span className="font-medium">{addActionLabel}</span> on an
+            item in the tree above, or select it and press <Kbd>A</Kbd>.
           </p>
         ) : (
           <>
@@ -479,7 +494,7 @@ export function InlineItemSelector({
                 Scope
               </Label>
               <Label className="text-xs text-muted-foreground uppercase tracking-wide">
-                Merge Strategy
+                {strategyFieldLabel}
               </Label>
               <span />
             </div>
@@ -559,6 +574,22 @@ export function InlineItemSelector({
                       <code className="font-mono">{overlaps.get(index)}</code>
                     </span>
                   )}
+                  {isDestructiveStrategy(item.mergeStrategy) && (
+                    <span className="flex items-start gap-1 text-xs text-muted-foreground">
+                      <AlertTriangle className="size-3 shrink-0 mt-0.5 text-danger-fg" />
+                      <span>
+                        Override Tree deletes items under this path in{" "}
+                        {isBackup ? (
+                          "the destination it is restored to"
+                        ) : (
+                          <span className="font-medium">
+                            {destinationEnvName ?? "the destination"}
+                          </span>
+                        )}{" "}
+                        that aren&apos;t in the source.
+                      </span>
+                    </span>
+                  )}
                 </div>
 
                 {/* Scope */}
@@ -590,7 +621,7 @@ export function InlineItemSelector({
 
                 {/* Merge strategy */}
                 <div className="w-full md:w-auto space-y-1">
-                  <Label className="text-xs text-muted-foreground md:hidden">Merge Strategy</Label>
+                  <Label className="text-xs text-muted-foreground md:hidden">{strategyFieldLabel}</Label>
                   <Select
                     value={item.mergeStrategy}
                     onValueChange={(v) => updateItem(index, { mergeStrategy: v as MergeStrategy })}
@@ -606,7 +637,7 @@ export function InlineItemSelector({
                           <div className="py-0.5">
                             <div className="font-medium text-sm">{opt.label}</div>
                             <div className="text-xs text-muted-foreground mt-0.5">
-                              {opt.description}
+                              {strategyDescription(opt.value, mode)}
                             </div>
                           </div>
                         </SelectItem>
@@ -713,7 +744,7 @@ export function InlineItemSelector({
 
             <div className="space-y-2">
               <Label className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                Merge Strategy
+                {strategyFieldLabel}
               </Label>
               <Select
                 value={modalStrategy}
@@ -729,15 +760,29 @@ export function InlineItemSelector({
                     <SelectItem key={opt.value} value={opt.value}>
                       <div className="py-0.5">
                         <div className="font-medium text-sm">{opt.label}</div>
-                        <div className="text-xs text-muted-foreground mt-0.5">{opt.description}</div>
+                        <div className="text-xs text-muted-foreground mt-0.5">{strategyDescription(opt.value, mode)}</div>
                       </div>
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
-              <p className="text-xs text-muted-foreground">
-                {MERGE_STRATEGY_OPTIONS.find((o) => o.value === modalStrategy)?.description}
+              <p
+                className={cn(
+                  "flex items-start gap-1 text-xs",
+                  "text-muted-foreground",
+                )}
+              >
+                {isDestructiveStrategy(modalStrategy) && (
+                  <AlertTriangle className="size-3 shrink-0 mt-0.5 text-danger-fg" />
+                )}
+                {strategyDescription(modalStrategy, mode)}
               </p>
+              {isBackup && (
+                <p className="text-xs text-muted-foreground">
+                  This is saved in the backup and applied as-is when it&apos;s
+                  restored. Only the destination is chosen then.
+                </p>
+              )}
             </div>
           </div>
 

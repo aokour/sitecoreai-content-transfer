@@ -7,6 +7,7 @@ import {
   compileDataTrees,
   getIncludedChildPaths,
   getSelectionPath,
+  isDestructiveStrategy,
   type ChildrenSelection,
   type ItemSelection,
 } from "@/lib/content-transfer";
@@ -123,7 +124,14 @@ export function ItemSelectionSummary({
                 <Badge colorScheme="primary" size="sm">
                   {scopeLabel}
                 </Badge>
-                <Badge colorScheme="neutral" size="sm">
+                <Badge
+                  colorScheme={
+                    isDestructiveStrategy(sel.mergeStrategy)
+                      ? "danger"
+                      : "neutral"
+                  }
+                  size="sm"
+                >
                   {strategyLabel}
                 </Badge>
               </div>

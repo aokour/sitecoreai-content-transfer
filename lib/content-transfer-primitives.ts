@@ -58,6 +58,23 @@ export function createLogger(prefix: string): TransferLogger {
   };
 }
 
+/**
+ * Thrown when the app gives up polling, as opposed to the server reporting a
+ * failure. The work may still be running server-side, so callers must not
+ * report it as a plain failure: a "packaging" timeout means nothing reached
+ * the destination; an "import" timeout means the importer already has the
+ * package and may still finish.
+ */
+export class PollTimeoutError extends Error {
+  constructor(
+    readonly stage: "packaging" | "import",
+    message: string,
+  ) {
+    super(message);
+    this.name = "PollTimeoutError";
+  }
+}
+
 export function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -105,7 +122,10 @@ export async function pollTransferStatus(
       return data.ChunkSetsMetadata;
     }
   }
-  throw new Error("Transfer status polling timed out");
+  throw new PollTimeoutError(
+    "packaging",
+    `Packaging did not finish within ${(MAX_POLL_ATTEMPTS * POLL_INTERVAL_MS) / 60000} minutes`,
+  );
 }
 
 export async function pollBlobState(
@@ -170,7 +190,43 @@ export async function pollBlobState(
       return;
     }
   }
-  throw new Error("Blob state polling timed out");
+  throw new PollTimeoutError(
+    "import",
+    `Import did not report back within ${(MAX_POLL_ATTEMPTS * POLL_INTERVAL_MS) / 60000} minutes — ${fileName}`,
+  );
+}
+
+/**
+ * Waits for each consumed package to finish importing. A package whose import
+ * outlives the polling window is returned as unconfirmed instead of failing
+ * the run; any genuine import error still throws.
+ */
+export async function watchImports(
+  transport: ContentTransferTransport,
+  opts: {
+    fileNames: string[];
+    shouldAbort: AbortCheck;
+    logger: TransferLogger;
+    onImported?: (fileName: string) => void;
+  },
+): Promise<{ unconfirmed: string[] }> {
+  const { fileNames, shouldAbort, logger, onImported } = opts;
+  const unconfirmed: string[] = [];
+  for (const fileName of fileNames) {
+    if (shouldAbort()) throw new Error("Transfer aborted");
+    try {
+      await pollBlobState(transport, { fileName, shouldAbort, logger });
+      onImported?.(fileName);
+    } catch (err) {
+      if (err instanceof PollTimeoutError) {
+        logger.logWarn("PollBlob", `Import unconfirmed — ${fileName}`);
+        unconfirmed.push(fileName);
+        continue;
+      }
+      throw err;
+    }
+  }
+  return { unconfirmed };
 }
 
 // ── saveChunk with retry ──────────────────────────────────────────────────

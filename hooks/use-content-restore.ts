@@ -12,9 +12,10 @@ import {
   consumeFileWithRetry,
   createLogger,
   deleteTransferQuietly,
-  pollBlobState,
   saveChunkWithRetry,
+  watchImports,
 } from "@/lib/content-transfer-primitives";
+import type { ContentTransferTransport } from "@/lib/environment-client/types";
 import { resolveEnvironmentClient } from "@/lib/environment-client/resolve";
 import { useCallback, useRef, useState } from "react";
 import { useEnvironments } from "./use-environments";
@@ -43,9 +44,18 @@ export function useContentRestore() {
   // unconsumed .raif that nothing collects and no SDK endpoint can delete. The
   // UI reads this to disable cancellation for the rest of the run.
   const [cancellable, setCancellable] = useState(true);
+  const [unconfirmedCount, setUnconfirmedCount] = useState(0);
+  // True once assembly/import began, so a later failure may have left the
+  // destination partly updated.
+  const [importStarted, setImportStarted] = useState(false);
   const abortRef = useRef(false);
   const criticalRef = useRef(false);
   const isRunningRef = useRef(false);
+  // Packages whose import outlived the polling window ("Keep waiting").
+  const unconfirmedRef = useRef<{
+    transport: ContentTransferTransport;
+    fileNames: string[];
+  } | null>(null);
 
   // Abort requests raised during the critical section are ignored rather than
   // deferred. Once a chunk set has been assembled into a .raif there is no
@@ -65,6 +75,9 @@ export function useContentRestore() {
       setProgress(0);
       setDetail(null);
       setChunkSetsMetadata([]);
+      setUnconfirmedCount(0);
+      setImportStarted(false);
+      unconfirmedRef.current = null;
 
       let manifest: BackupManifest | null = null;
       let archive: Awaited<ReturnType<typeof readArchive>> | null = null;
@@ -175,6 +188,7 @@ export function useContentRestore() {
         // cancellation is refused for the rest of the run.
         criticalRef.current = true;
         setCancellable(false);
+        setImportStarted(true);
         setPhase("importing");
 
         const imported: { fileName: string; label: string }[] = [];
@@ -204,21 +218,24 @@ export function useContentRestore() {
         }
 
         // ── Phase C: wait for the destination to finish importing ─────────
-        for (const { fileName, label } of imported) {
-          setDetail(
-            `Importing package ${importedChunkSets + 1} of ${totalChunkSets}…`,
-          );
-          await pollBlobState(destinationTransport, {
-            fileName,
-            shouldAbort,
-            logger,
-          });
-          log(`Step3${label}`, `  ✓ Import finished — fileName=${fileName}`);
-          importedChunkSets++;
-          setProgress(
-            84 + Math.round((importedChunkSets / totalChunkSets) * 14),
-          );
-        }
+        setDetail(`Importing package 1 of ${totalChunkSets}…`);
+        const { unconfirmed } = await watchImports(destinationTransport, {
+          fileNames: imported.map((i) => i.fileName),
+          shouldAbort,
+          logger,
+          onImported: (fileName) => {
+            log("Step3", `  ✓ Import finished — fileName=${fileName}`);
+            importedChunkSets++;
+            setDetail(
+              importedChunkSets < totalChunkSets
+                ? `Importing package ${importedChunkSets + 1} of ${totalChunkSets}…`
+                : null,
+            );
+            setProgress(
+              84 + Math.round((importedChunkSets / totalChunkSets) * 14),
+            );
+          },
+        });
 
         // Parity cleanup only. Restore never created a transfer here, so a
         // 400/404 is the expected response and is swallowed.
@@ -231,16 +248,27 @@ export function useContentRestore() {
           });
         }
 
-        setProgress(100);
         setDetail(null);
-        setPhase("completed");
-        log("Done", `✓ Restore complete into ${config.destinationTenantName}`);
+        if (unconfirmed.length > 0) {
+          unconfirmedRef.current = {
+            transport: destinationTransport,
+            fileNames: unconfirmed,
+          };
+          setUnconfirmedCount(unconfirmed.length);
+          setPhase("unconfirmed");
+          log("Done", `Restore handed off; ${unconfirmed.length} import(s) unconfirmed`);
+        } else {
+          setProgress(100);
+          setPhase("completed");
+          log("Done", `✓ Restore complete into ${config.destinationTenantName}`);
+        }
       } catch (err) {
         criticalRef.current = false;
         if (abortRef.current) {
+          // Cancellation is only honoured before any chunk set is assembled,
+          // so reaching here means nothing was imported.
           log("Abort", "Restore was cancelled by user");
-          setPhase("idle");
-          setProgress(0);
+          setPhase("cancelled");
           setDetail(null);
         } else {
           logError("Error", "Restore failed", err);
@@ -264,6 +292,41 @@ export function useContentRestore() {
     return true;
   }, []);
 
+  /** Resumes watching imports that outlived the polling window. */
+  const keepWatching = useCallback(async () => {
+    const pending = unconfirmedRef.current;
+    if (!pending || isRunningRef.current) return;
+    isRunningRef.current = true;
+    abortRef.current = false;
+    // The packages are already with the importer; there is nothing to cancel.
+    setCancellable(false);
+    setPhase("importing");
+    try {
+      const { unconfirmed } = await watchImports(pending.transport, {
+        fileNames: pending.fileNames,
+        shouldAbort,
+        logger,
+      });
+      unconfirmedRef.current = unconfirmed.length
+        ? { transport: pending.transport, fileNames: unconfirmed }
+        : null;
+      setUnconfirmedCount(unconfirmed.length);
+      if (unconfirmed.length) {
+        setPhase("unconfirmed");
+      } else {
+        setProgress(100);
+        setPhase("completed");
+      }
+    } catch (err) {
+      logError("Error", "Import failed while re-checking", err);
+      setPhase("failed");
+      setError(err instanceof Error ? err.message : "Import failed");
+    } finally {
+      setCancellable(true);
+      isRunningRef.current = false;
+    }
+  }, []);
+
   const reset = useCallback(() => {
     abortRef.current = true;
     setPhase("idle");
@@ -271,6 +334,8 @@ export function useContentRestore() {
     setError(null);
     setDetail(null);
     setChunkSetsMetadata([]);
+    setUnconfirmedCount(0);
+    unconfirmedRef.current = null;
   }, []);
 
   return {
@@ -280,6 +345,9 @@ export function useContentRestore() {
     detail,
     chunkSetsMetadata,
     cancellable,
+    importStarted,
+    unconfirmedCount,
+    keepWatching,
     isRunning:
       phase === "reading" || phase === "transferring" || phase === "importing",
     startRestore,

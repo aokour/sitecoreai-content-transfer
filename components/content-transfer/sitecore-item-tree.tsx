@@ -21,7 +21,57 @@ import {
   Undo2,
   X,
 } from "lucide-react";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
+
+// ── Keyboard navigation ────────────────────────────────────────────────────
+// The source pane is an ARIA tree with a roving tabindex: exactly one row is
+// in the tab order, and arrow keys move between the rows currently rendered.
+// Rows are found through the DOM (document order = visual order, because
+// collapsed children are never mounted), so rows stay free of index wiring.
+
+const ROW_SELECTOR = "[data-tree-row]";
+
+function visibleRows(from: HTMLElement): HTMLElement[] {
+  const tree = from.closest('[role="tree"]');
+  return tree ? Array.from(tree.querySelectorAll<HTMLElement>(ROW_SELECTOR)) : [];
+}
+
+function focusSibling(from: HTMLElement, offset: number | "first" | "last") {
+  const rows = visibleRows(from);
+  const index = rows.indexOf(from);
+  const target =
+    offset === "first"
+      ? rows[0]
+      : offset === "last"
+        ? rows[rows.length - 1]
+        : rows[index + offset];
+  target?.focus();
+}
+
+function focusPath(from: HTMLElement, path: string) {
+  visibleRows(from)
+    .find((row) => row.dataset.treePath === path)
+    ?.focus();
+}
+
+function parentPathOf(path: string): string {
+  return path.slice(0, path.lastIndexOf("/"));
+}
+
+/** True when every ancestor between `rootPath` and `path` is expanded, i.e.
+ *  the row for `path` is actually rendered. */
+function isPathVisible(
+  path: string,
+  rootPath: string,
+  expandedPaths: Set<string>,
+): boolean {
+  let parent = parentPathOf(path);
+  while (parent.length > rootPath.length) {
+    if (!expandedPaths.has(parent)) return false;
+    parent = parentPathOf(parent);
+  }
+  return true;
+}
 
 // ── Dual-pane tree ─────────────────────────────────────────────────────────
 // Used by the dual-pane tree picker to render source and destination sides
@@ -136,6 +186,9 @@ interface DualTreeRowProps {
   selectionApi?: TreeSelectionApi;
   /** Show the template name after every item name (user setting). */
   showTemplateNames: boolean;
+  /** Source pane only: the row that holds the tree's single tab stop. */
+  activePath?: string | null;
+  onRowFocus?: (path: string) => void;
 }
 
 function DualTreeRow({
@@ -158,7 +211,11 @@ function DualTreeRow({
   addedLabel,
   selectionApi,
   showTemplateNames,
+  activePath = null,
+  onRowFocus,
 }: DualTreeRowProps) {
+  const isInteractive = side === "source";
+  const isActive = isInteractive && activePath === node.path;
   const isExpanded = expandedPaths.has(node.path);
   // Each pane shows its own environment's icon and template.
   const icon = useSitecoreIcon(side === "destination" ? node.destIcon : node.icon);
@@ -185,8 +242,7 @@ function DualTreeRow({
   // Not selectable if it's a ghost on the source side (can't transfer what doesn't exist in source)
   const isSelectable = side === "source" ? node.existsInSource : false;
 
-  function handleToggle(e: React.MouseEvent) {
-    e.stopPropagation();
+  function toggle() {
     if (!node.hasChildren) return;
     const next = !isExpanded;
     onToggleExpand(node.path);
@@ -196,6 +252,55 @@ function DualTreeRow({
     if (next && (children === undefined || nodeError)) {
       expandNode(node.path);
     }
+  }
+
+  function handleToggle(e: React.MouseEvent) {
+    e.stopPropagation();
+    toggle();
+  }
+
+  function handleKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
+    // Keys typed on the row's own buttons keep their native behaviour.
+    if (e.target !== e.currentTarget) return;
+    const row = e.currentTarget;
+    switch (e.key) {
+      case "ArrowDown":
+        focusSibling(row, 1);
+        break;
+      case "ArrowUp":
+        focusSibling(row, -1);
+        break;
+      case "Home":
+        focusSibling(row, "first");
+        break;
+      case "End":
+        focusSibling(row, "last");
+        break;
+      case "ArrowRight":
+        if (!node.hasChildren) return;
+        if (isExpanded) focusSibling(row, 1);
+        else toggle();
+        break;
+      case "ArrowLeft":
+        if (node.hasChildren && isExpanded) toggle();
+        else focusPath(row, parentPathOf(node.path));
+        break;
+      case "Enter":
+      case " ":
+        handleSelect();
+        break;
+      case "a":
+      case "A":
+        if (e.metaKey || e.ctrlKey || e.altKey) return;
+        if (canAdd) onAdd?.(node);
+        else if (membership) {
+          sourceApi?.onToggleChildExclusion(membership.parentPath, node.path);
+        }
+        break;
+      default:
+        return;
+    }
+    e.preventDefault();
   }
 
   function handleSelect() {
@@ -233,17 +338,58 @@ function DualTreeRow({
     }
   }
 
-  // Hover actions: always laid out (opacity-toggled, not mounted on hover) so
-  // revealing them doesn't reflow the row.
-  const hoverActionClass =
-    "shrink-0 inline-flex h-6 px-2 text-xs opacity-0 pointer-events-none transition-opacity group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto";
+  const canAdd =
+    !!onAdd && side === "source" && !isGhost && !isAlreadyAdded && !membership;
+
+  // Row actions: always laid out (opacity-toggled, not mounted on hover) so
+  // revealing them doesn't reflow the row. They show on hover, while the row
+  // (or one of its buttons) has keyboard focus, and permanently on the row
+  // being previewed, so the next step is visible without hunting for it.
+  // Only the active row's actions are in the tab order.
+  const hoverActionClass = cn(
+    "shrink-0 inline-flex h-6 px-2 text-xs transition-opacity",
+    isSelected
+      ? "opacity-100"
+      : "opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto",
+  );
+  const actionTabIndex = isActive ? 0 : -1;
+
+  // One spoken summary per row: the name plus every state the row shows
+  // visually (ghost, modified, added, excluded).
+  const rowLabel = [
+    node.name,
+    isGhost &&
+      (side === "source" ? "not in source" : "not in destination"),
+    !isGhost && !node.existsInDestination && "not in destination",
+    node.isDifferent && !isGhost && "modified in destination",
+    isAlreadyAdded && addedLabel.toLowerCase(),
+    isExcluded && "excluded",
+    childGroup && `${childGroup.included} of ${childGroup.total} children added`,
+  ]
+    .filter(Boolean)
+    .join(", ");
 
   return (
     <>
       <div
-        role="treeitem"
-        aria-selected={isSelected}
-        aria-expanded={node.hasChildren ? isExpanded : undefined}
+        role={isInteractive ? "treeitem" : undefined}
+        aria-selected={isInteractive ? isSelected : undefined}
+        aria-expanded={
+          isInteractive && node.hasChildren ? isExpanded : undefined
+        }
+        aria-level={isInteractive ? depth + 1 : undefined}
+        aria-label={isInteractive ? rowLabel : undefined}
+        data-tree-row={isInteractive ? "" : undefined}
+        data-tree-path={isInteractive ? node.path : undefined}
+        tabIndex={isInteractive ? (isActive ? 0 : -1) : undefined}
+        onFocus={
+          isInteractive
+            ? (e) => {
+                if (e.target === e.currentTarget) onRowFocus?.(node.path);
+              }
+            : undefined
+        }
+        onKeyDown={isInteractive ? handleKeyDown : undefined}
         onClick={handleSelect}
         title={
           isGhost
@@ -262,7 +408,7 @@ function DualTreeRow({
           // Fixed height (not content-driven) so source rows — which always mount
           // the Add-to-Transfer button, even invisibly — stay exactly as tall as
           // destination rows. Otherwise the two panes drift out of sync going down.
-          "group flex h-8 items-center gap-1.5 px-2 rounded-md select-none text-sm transition-colors",
+          "group flex h-8 items-center gap-1.5 px-2 rounded-md select-none text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
           // Ghost styling
           isGhost && "opacity-50 italic cursor-default",
           isGhost && "border-l-2 border-dashed border-muted-foreground/30 ml-0.5",
@@ -277,8 +423,19 @@ function DualTreeRow({
       >
         {/* Expand chevron / loading — only on source side (shared state) */}
         {side === "source" ? (
-          <span
+          // Mouse target only: the keyboard expands with ←/→ on the row, so
+          // the chevron stays out of the tab order.
+          <button
+            type="button"
+            tabIndex={-1}
             onClick={handleToggle}
+            disabled={!node.hasChildren}
+            aria-label={
+              node.hasChildren
+                ? `${isExpanded ? "Collapse" : "Expand"} ${node.name}`
+                : undefined
+            }
+            aria-hidden={node.hasChildren ? undefined : true}
             className={cn(
               "shrink-0 size-4 flex items-center justify-center rounded transition-colors",
               node.hasChildren
@@ -293,7 +450,7 @@ function DualTreeRow({
                 className={cn("size-3.5 transition-transform", isExpanded && "rotate-90")}
               />
             )}
-          </span>
+          </button>
         ) : (
           // Destination side: show loading or spacer to keep alignment
           <span className="shrink-0 size-4 flex items-center justify-center">
@@ -378,6 +535,7 @@ function DualTreeRow({
                 variant="ghost"
                 size="sm"
                 className={cn(hoverActionClass, "px-1.5")}
+                tabIndex={actionTabIndex}
                 onClick={handleToggleExclusion}
                 aria-label={isExcluded ? "Include this item" : "Exclude this item"}
               >
@@ -426,6 +584,7 @@ function DualTreeRow({
                   variant="outline"
                   size="sm"
                   className="h-6 px-2 text-xs"
+                  tabIndex={actionTabIndex}
                   disabled={hasUnloadedChildren}
                   onClick={handleAddAllChildren}
                 >
@@ -442,12 +601,14 @@ function DualTreeRow({
           </Tooltip>
         )}
 
-        {/* Add action — revealed on hover, source side only. */}
-        {onAdd && side === "source" && !isGhost && !isAlreadyAdded && !membership && (
+        {/* Add action — source side only; see hoverActionClass for when it shows. */}
+        {canAdd && (
           <Button
             variant="outline"
             size="sm"
             className={hoverActionClass}
+            tabIndex={actionTabIndex}
+            aria-keyshortcuts="A"
             onClick={handleAdd}
           >
             {addActionLabel}
@@ -509,6 +670,8 @@ function DualTreeRow({
               addedLabel={addedLabel}
               selectionApi={selectionApi}
               showTemplateNames={showTemplateNames}
+              activePath={activePath}
+              onRowFocus={onRowFocus}
             />
           ))}
         </>
@@ -561,6 +724,8 @@ export interface DualTreePaneProps {
   addedLabel?: string;
   /** Group selection hooks ("Add all children", exclude/include). Source pane only. */
   selectionApi?: TreeSelectionApi;
+  /** Accessible name of the tree (source pane only). */
+  ariaLabel?: string;
 }
 
 export function DualTreePane({
@@ -581,9 +746,15 @@ export function DualTreePane({
   addActionLabel = "Add to Transfer",
   addedLabel = "Added to transfer",
   selectionApi,
+  ariaLabel,
 }: DualTreePaneProps) {
   const [showTemplateNames] = useShowTemplateNames();
 
+  const isInteractive = side === "source";
+  // Last row the keyboard (or a click) landed on. Falls back to the preview
+  // selection, then the first row, whenever that row is no longer rendered,
+  // so the tree always keeps exactly one tab stop.
+  const [focusedPath, setFocusedPath] = useState<string | null>(null);
   // Trigger initial load of the root on mount
   useEffect(() => {
     expandNode(rootPath);
@@ -652,8 +823,24 @@ export function DualTreePane({
     );
   }
 
+  const isRendered = (path: string | null): path is string =>
+    !!path &&
+    path.startsWith(`${rootPath}/`) &&
+    isPathVisible(path, rootPath, expandedPaths);
+  const activePath = !isInteractive
+    ? null
+    : isRendered(focusedPath)
+      ? focusedPath
+      : isRendered(selectedPath)
+        ? selectedPath
+        : rootChildren[0].path;
+
   return (
-    <div role="tree" className="space-y-0.5">
+    <div
+      role={isInteractive ? "tree" : undefined}
+      aria-label={isInteractive ? ariaLabel : undefined}
+      className="space-y-0.5"
+    >
       {rootError?.kind === "partial" && (
         <div className="flex items-center gap-1.5 px-2 py-1">
           <ChildrenFetchErrorIndicator
@@ -684,6 +871,8 @@ export function DualTreePane({
           addedLabel={addedLabel}
           selectionApi={selectionApi}
           showTemplateNames={showTemplateNames}
+          activePath={activePath}
+          onRowFocus={setFocusedPath}
         />
       ))}
       {hasMoreChildren(rootPath) && (
