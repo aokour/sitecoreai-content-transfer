@@ -1,98 +1,118 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
+import {
+  BUNDLED_ICON_BASE,
+  bundledIconRelativePath,
+  parseIconUrl,
+} from "./sitecore-icon-paths";
 
-// Sitecore's GraphQL returns /-/icon/ URLs which are redirect aliases;
-// the actual browser-accessible path uses /temp/iconcache/. That cache isn't
-// guaranteed to hold every size, and which sizes exist varies per icon, so we
-// try the sizes we want in preference order and let the caller degrade.
-
-/** Sizes to attempt, most-preferred first. We render at 16 CSS px. */
-const PREFERRED_SIZES = ["16x16", "32x32"];
-
-/** Matches the /48x48/ style size segment in an icon path. */
-const SIZE_SEGMENT = /\/\d+x\d+\//;
+// Sitecore's GraphQL `icon` field returns a URL on the CM host:
+//  - theme icons: https://<cm>/-/icon/<Set>/<size>/<name>, where the path is the
+//    item's (or its template's) __Icon value, e.g. Network/16x16/home.png;
+//  - media items: a media-library thumbnail (https://<cm>/-/media/…), served
+//    by the media handler, which doesn't need a CM sign-in.
+//
+// The CM's /-/icon/ handler only generates an icon for a signed-in CM session;
+// otherwise it can only redirect to its disk cache (/temp/iconcache/: per
+// instance, wiped on restart, filled only by people browsing the CM) or to the
+// login page. From the Marketplace iframe that's unreliable, so theme icons
+// come from the copies bundled in public/sitecore-icons/ (unpacked from
+// assets/sitecore-icons-16x16.zip by scripts/extract-sitecore-icons.ts). The
+// CM is only a fallback for icons we don't ship (custom icons, newer sets):
+//   1. bundled copy         — always works for standard Sitecore icons
+//   2. CM icon cache        — works if someone has viewed the icon on that CM
+//   3. CM icon generator    — works if this browser has a CM session
+//   4. none → the caller's generic glyph
+// Media thumbnails are used as returned.
 
 /**
- * Browser-accessible URLs for a Sitecore icon, most-preferred first.
- * Callers should walk the list on load failure rather than trusting index 0.
- *
- * The size in the URL Sitecore hands us varies by item (first-level items often
- * come back as 16x16 or 48x48, deeper ones as 32x32), so swap in each preferred
- * size rather than keying off one specific segment — otherwise anything that
- * isn't already the expected size ends up with no fallback at all.
+ * How long a failed URL is skipped by other rows. Short, so icons that become
+ * available (a CM sign-in, a warmed cache) show up on the next expand.
  */
+const FAILURE_TTL_MS = 2 * 60_000;
+
+/** URL → time it last failed. Shared so each row doesn't re-request a known failure. */
+const failedAt = new Map<string, number>();
+
+function isKnownFailure(url: string): boolean {
+  const at = failedAt.get(url);
+  return at !== undefined && Date.now() - at < FAILURE_TTL_MS;
+}
+
+/** URLs to try for an icon, most reliable first. */
 export function getIconUrlCandidates(rawUrl: string): string[] {
-  const cached = rawUrl.replace("/-/icon/", "/temp/iconcache/").toLowerCase();
-  const size = SIZE_SEGMENT.exec(cached)?.[0];
-  if (!size) return [cached];
-  const resized = PREFERRED_SIZES.map((s) => cached.replace(size, `/${s}/`));
-  // Keep the original size last: if neither preferred size is cached, the size
-  // Sitecore actually pointed at is the best remaining guess.
-  return [...new Set([...resized, cached])];
-}
-
-/**
- * Index of the first candidate known to load for a given raw icon URL, or -1
- * once every candidate has failed. Shared across rows so each distinct icon is
- * probed at most once per session. Not reactive — rows already mounted when a
- * probe fails will each fail once before reading this.
- */
-const resolvedIndexByUrl = new Map<string, number>();
-
-function startIndex(rawUrl?: string): number {
-  if (!rawUrl) return 0;
-  return resolvedIndexByUrl.get(rawUrl) ?? 0;
-}
-
-/** Records a failure without ever walking the shared cache backwards. */
-function recordFailure(rawUrl: string, next: number) {
-  const known = resolvedIndexByUrl.get(rawUrl);
-  if (known === -1) return;
-  if (known === undefined || next === -1 || next > known) {
-    resolvedIndexByUrl.set(rawUrl, next);
+  const ref = parseIconUrl(rawUrl);
+  if (!ref) return [rawUrl];
+  const candidates = [`${BUNDLED_ICON_BASE}/${bundledIconRelativePath(ref)}`];
+  // Only an absolute URL points at the CM; a relative one would resolve
+  // against this app's own origin.
+  if (/^https?:\/\//i.test(rawUrl)) {
+    candidates.push(rawUrl.replace(/\/-\/icon\//i, "/temp/iconcache/"), rawUrl);
   }
+  return candidates;
 }
 
 interface IconState {
   rawUrl: string;
   index: number;
+  loaded: boolean;
 }
 
 /**
- * Resolves a Sitecore icon URL to a renderable `src`, degrading through the
- * available sizes as they fail. `src` is null once nothing is left to try,
- * which is the caller's cue to render a generic fallback glyph.
+ * Resolves a Sitecore icon URL to a renderable `src`, walking the candidates
+ * above as they fail. `loaded` turns true only once an image has actually
+ * loaded — until then the caller should show its generic glyph, so failures
+ * never flash as broken images. `unavailable` is true when there's no icon or
+ * every candidate failed.
  */
 export function useSitecoreIcon(rawUrl?: string): {
   src: string | null;
+  loaded: boolean;
+  unavailable: boolean;
+  onLoad: () => void;
   onError: () => void;
 } {
-  const [state, setState] = useState<IconState>(() => ({
-    rawUrl: rawUrl ?? "",
-    index: startIndex(rawUrl),
-  }));
+  const key = rawUrl ?? "";
+  const candidates = useMemo(
+    () => (rawUrl ? getIconUrlCandidates(rawUrl) : []),
+    [rawUrl],
+  );
+  const [state, setState] = useState<IconState>({
+    rawUrl: key,
+    index: 0,
+    loaded: false,
+  });
 
-  // A row keyed by itemId/path shouldn't outlive its icon, but derive rather
-  // than trust that — a stale index would point into the wrong candidate list.
-  const index =
-    state.rawUrl === (rawUrl ?? "") ? state.index : startIndex(rawUrl);
-
-  // Advances from the candidate this render actually rendered, which is by
-  // definition the one that just failed. Deriving it from the closure rather
-  // than a setState updater keeps the cache write out of the updater (React may
-  // skip or double-invoke updaters) and makes a duplicate error event a no-op.
-  const onError = useCallback(() => {
-    if (!rawUrl || index < 0) return;
-    const count = getIconUrlCandidates(rawUrl).length;
-    const next = index + 1 >= count ? -1 : index + 1;
-    recordFailure(rawUrl, next);
-    setState({ rawUrl, index: next });
-  }, [rawUrl, index]);
-
-  if (!rawUrl || index < 0) {
-    return { src: null, onError };
+  // Derive rather than trust that a row never changes icon — progress made on
+  // a previous URL must not apply to a new one.
+  const current =
+    state.rawUrl === key ? state : { rawUrl: key, index: 0, loaded: false };
+  let index = current.index;
+  if (!current.loaded) {
+    while (index < candidates.length && isKnownFailure(candidates[index])) {
+      index++;
+    }
   }
+  const src = candidates[index] ?? null;
 
-  return { src: getIconUrlCandidates(rawUrl)[index] ?? null, onError };
+  const onLoad = useCallback(() => {
+    if (!src) return;
+    failedAt.delete(src);
+    setState({ rawUrl: key, index, loaded: true });
+  }, [key, index, src]);
+
+  const onError = useCallback(() => {
+    if (!src) return;
+    failedAt.set(src, Date.now());
+    setState({ rawUrl: key, index: index + 1, loaded: false });
+  }, [key, index, src]);
+
+  return {
+    src,
+    loaded: current.loaded && src !== null,
+    unavailable: src === null,
+    onLoad,
+    onError,
+  };
 }

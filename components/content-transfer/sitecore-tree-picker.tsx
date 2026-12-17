@@ -16,6 +16,7 @@ import { Check, CloudOff } from "lucide-react";
 import { useState } from "react";
 import { ItemFieldComparison } from "./item-field-comparison";
 import { DualTreePane } from "./sitecore-item-tree";
+import { TemplateNamesToggle } from "./template-names-toggle";
 
 // ── Root path shown in the tree ────────────────────────────────────────────
 const TREE_ROOT = "/sitecore";
@@ -117,6 +118,7 @@ export function SitecoreTreePicker({
             <span className="inline-block size-2 rounded-full bg-amber-400 dark:bg-amber-500" />
             Modified (revision differs)
           </span>
+          <TemplateNamesToggle className="ml-auto" />
         </div>
 
         <Separator />

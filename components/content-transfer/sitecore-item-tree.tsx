@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { DualTreeNode, SideFetchError } from "@/hooks/use-dual-tree";
+import { useShowTemplateNames } from "@/hooks/use-show-template-names";
 import { useSitecoreIcon } from "@/lib/sitecore-icon";
 import { cn } from "@/lib/utils";
 import {
@@ -133,6 +134,8 @@ interface DualTreeRowProps {
   addActionLabel: string;
   addedLabel: string;
   selectionApi?: TreeSelectionApi;
+  /** Show the template name after every item name (user setting). */
+  showTemplateNames: boolean;
 }
 
 function DualTreeRow({
@@ -154,9 +157,12 @@ function DualTreeRow({
   addActionLabel,
   addedLabel,
   selectionApi,
+  showTemplateNames,
 }: DualTreeRowProps) {
   const isExpanded = expandedPaths.has(node.path);
-  const icon = useSitecoreIcon(node.icon);
+  // Each pane shows its own environment's icon and template.
+  const icon = useSitecoreIcon(side === "destination" ? node.destIcon : node.icon);
+  const templateName = (side === "destination" ? node.destTemplate : node.template)?.name;
   const children = getDualChildren(node.path);
   const isLoading = isLoadingPath(node.path);
   const nodeError = getError(node.path, side);
@@ -170,6 +176,11 @@ function DualTreeRow({
   // Ghost: item doesn't exist on this side
   const isGhost =
     side === "source" ? !node.existsInSource : !node.existsInDestination;
+
+  // The template name stands in for a missing icon, or is shown on every row
+  // when the user turns the setting on.
+  const showTemplateName =
+    !!templateName && !isGhost && (showTemplateNames || icon.unavailable);
 
   // Not selectable if it's a ghost on the source side (can't transfer what doesn't exist in source)
   const isSelectable = side === "source" ? node.existsInSource : false;
@@ -299,27 +310,51 @@ function DualTreeRow({
           </span>
         )}
 
-        {/* Icon — ghost uses CloudOff, otherwise use Sitecore icon with lucide fallback */}
-        <span className={cn("shrink-0", isGhost ? "text-muted-foreground/50" : "text-muted-foreground")}>
+        {/* Icon — ghost uses CloudOff, otherwise the Sitecore icon over a lucide
+            glyph. The glyph stays until the image has actually loaded, so a
+            failed icon never flashes as a broken image. The image is
+            transparent (not display:none) while loading so lazy loading still
+            triggers. */}
+        <span
+          className={cn(
+            "relative flex size-4 shrink-0",
+            isGhost ? "text-muted-foreground/50" : "text-muted-foreground"
+          )}
+        >
           {isGhost ? (
             <CloudOff className="size-4" />
-          ) : icon.src ? (
-            <img
-              src={icon.src}
-              width={16}
-              height={16}
-              alt=""
-              className="size-4 object-contain"
-              onError={icon.onError}
-            />
-          ) : node.hasChildren ? (
-            isExpanded ? (
-              <FolderOpen className="size-4" />
-            ) : (
-              <Folder className="size-4" />
-            )
           ) : (
-            <File className="size-4" />
+            <>
+              {!icon.loaded &&
+                (node.hasChildren ? (
+                  isExpanded ? (
+                    <FolderOpen className="size-4" />
+                  ) : (
+                    <Folder className="size-4" />
+                  )
+                ) : (
+                  <File className="size-4" />
+                ))}
+              {icon.src && (
+                <img
+                  // New element per URL, so a late event from a previous
+                  // src can't be attributed to this one.
+                  key={icon.src}
+                  src={icon.src}
+                  width={16}
+                  height={16}
+                  alt=""
+                  loading="lazy"
+                  decoding="async"
+                  className={cn(
+                    "absolute inset-0 size-4 object-contain",
+                    !icon.loaded && "opacity-0"
+                  )}
+                  onLoad={icon.onLoad}
+                  onError={icon.onError}
+                />
+              )}
+            </>
           )}
         </span>
 
@@ -433,6 +468,18 @@ function DualTreeRow({
           />
         )}
 
+        {/* Template name — always last and right-aligned, so it lines up
+            across rows and panes no matter which (possibly invisible) actions
+            and indicators a row has before it. */}
+        {showTemplateName && (
+          <span
+            className="min-w-0 max-w-[40%] shrink truncate text-right text-xs text-muted-foreground"
+            title={`Template: ${templateName}`}
+          >
+            <span className="sr-only">, template </span>
+            {templateName}
+          </span>
+        )}
       </div>
 
       {/* Children — suppressed on a hard error for this side; the error+retry
@@ -461,6 +508,7 @@ function DualTreeRow({
               addActionLabel={addActionLabel}
               addedLabel={addedLabel}
               selectionApi={selectionApi}
+              showTemplateNames={showTemplateNames}
             />
           ))}
         </>
@@ -534,6 +582,8 @@ export function DualTreePane({
   addedLabel = "Added to transfer",
   selectionApi,
 }: DualTreePaneProps) {
+  const [showTemplateNames] = useShowTemplateNames();
+
   // Trigger initial load of the root on mount
   useEffect(() => {
     expandNode(rootPath);
@@ -633,6 +683,7 @@ export function DualTreePane({
           addActionLabel={addActionLabel}
           addedLabel={addedLabel}
           selectionApi={selectionApi}
+          showTemplateNames={showTemplateNames}
         />
       ))}
       {hasMoreChildren(rootPath) && (
