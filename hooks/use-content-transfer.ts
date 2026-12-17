@@ -13,9 +13,9 @@ import {
   createLogger,
   deleteTransferQuietly,
   getChunkWithRetry,
-  pollBlobState,
   pollTransferStatus,
   saveChunkWithRetry,
+  watchImports,
 } from "@/lib/content-transfer-primitives";
 import { resolveEnvironmentClient } from "@/lib/environment-client/resolve";
 import type { ContentTransferTransport } from "@/lib/environment-client/types";
@@ -43,12 +43,40 @@ export function useContentTransfer() {
   const [chunkSetsMetadata, setChunkSetsMetadata] = useState<
     ChunkSetMetadata[]
   >([]);
+  // True once any package has been handed to the destination's importer, so
+  // a later failure may have left the destination partly updated.
+  const [importStarted, setImportStarted] = useState(false);
+  // The phase the run was in when it failed, so the UI can say what that
+  // means for the destination.
+  const [failedAt, setFailedAt] = useState<TransferPhase | null>(null);
+  const [unconfirmedCount, setUnconfirmedCount] = useState(0);
   const abortRef = useRef(false);
+  // Once a chunk set is assembled on the destination, stopping would strand a
+  // package that nothing imports or cleans up (the same rule as restore), so
+  // cancellation is refused from that point on.
+  const criticalRef = useRef(false);
+  const [cancellable, setCancellable] = useState(true);
   // Prevents two concurrent startTransfer calls (e.g. React StrictMode double-effect)
   const isRunningRef = useRef(false);
+  const phaseRef = useRef<TransferPhase>("idle");
+  // Packages whose import outlived the polling window, kept so "Keep
+  // waiting" can resume watching them on the same destination.
+  const unconfirmedRef = useRef<{
+    transport: ContentTransferTransport;
+    fileNames: string[];
+  } | null>(null);
+
+  function getUnconfirmedFiles(): string[] {
+    return unconfirmedRef.current?.fileNames ?? [];
+  }
+
+  function enterPhase(next: TransferPhase) {
+    phaseRef.current = next;
+    setPhase(next);
+  }
 
   const logger = { log, logWarn, logError };
-  const shouldAbort = () => abortRef.current;
+  const shouldAbort = () => abortRef.current && !criticalRef.current;
 
   // ── Single sub-transfer orchestration ────────────────────────────────────
   // Runs Steps 1–5 for one sub-transfer config.
@@ -64,7 +92,7 @@ export function useContentTransfer() {
     label: string, // e.g. "[media]" or "[content]"
   ): Promise<void> {
     // ── Step 1: Create transfer on source ──────────────────────────────
-    setPhase("creating");
+    enterPhase("creating");
     setProgress(progressOffset + Math.round(progressShare * 0.02));
     log(`Step1${label}`, `Creating transfer on source`, {
       transferId: subConfig.transferId,
@@ -80,10 +108,10 @@ export function useContentTransfer() {
     );
     log(`Step1${label}`, `✓ Transfer created on source`);
 
-    if (abortRef.current) throw new Error("Transfer aborted");
+    if (shouldAbort()) throw new Error("Transfer aborted");
 
     // ── Step 2: Poll until source finishes packaging ───────────────────
-    setPhase("preparing");
+    enterPhase("preparing");
     setProgress(progressOffset + Math.round(progressShare * 0.1));
     log(`Step2${label}`, `Waiting for source to finish packaging...`);
 
@@ -96,7 +124,7 @@ export function useContentTransfer() {
     log(`Step2${label}`, `✓ Packaging complete — chunk sets`, chunkSets);
 
     // ── Step 3: Transfer all chunks source → destination ──────────────
-    setPhase("transferring");
+    enterPhase("transferring");
 
     const totalChunks = chunkSets.reduce((sum, cs) => sum + cs.ChunkCount, 0);
     let completedChunks = 0;
@@ -107,7 +135,7 @@ export function useContentTransfer() {
     );
 
     for (const [csIndex, chunkSet] of chunkSets.entries()) {
-      if (abortRef.current) throw new Error("Transfer aborted");
+      if (shouldAbort()) throw new Error("Transfer aborted");
       log(
         `Step3${label}`,
         `Processing chunk set ${csIndex + 1}/${chunkSets.length} — ChunkSetId=${chunkSet.ChunkSetId} ChunkCount=${chunkSet.ChunkCount}`,
@@ -119,7 +147,7 @@ export function useContentTransfer() {
       // (no re-chunking, no re-encoding; first chunk carries a header, media
       // is compressed, content is encrypted).
       for (let chunkIndex = 0; chunkIndex < chunkSet.ChunkCount; chunkIndex++) {
-        if (abortRef.current) throw new Error("Transfer aborted");
+        if (shouldAbort()) throw new Error("Transfer aborted");
 
         const chunkBlob = await getChunkWithRetry(sourceTransport, {
           transferId: subConfig.transferId,
@@ -155,6 +183,8 @@ export function useContentTransfer() {
       }
 
       // 3b: Signal completion of this chunk set → get assembled file name
+      criticalRef.current = true;
+      setCancellable(false);
       const fileName = await completeChunkSet(destinationTransport, {
         transferId: subConfig.transferId,
         chunksetId: chunkSet.ChunkSetId,
@@ -173,6 +203,7 @@ export function useContentTransfer() {
         shouldAbort,
         logger,
       });
+      setImportStarted(true);
 
       // Push the RAW file name for Step 4 blob-state polling.
       // Do NOT push a prefixed form — that prefix is only valid for
@@ -182,7 +213,7 @@ export function useContentTransfer() {
     }
 
     // ── Step 4: Poll getBlobState for ALL files after all sets complete ──
-    setPhase("importing");
+    enterPhase("importing");
     setProgress(progressOffset + Math.round(progressShare * 0.75));
     log(
       `Step4${label}`,
@@ -190,15 +221,23 @@ export function useContentTransfer() {
       transferFileNames,
     );
 
-    for (const fileName of transferFileNames) {
-      if (abortRef.current) throw new Error("Transfer aborted");
-      await pollBlobState(destinationTransport, {
-        fileName,
-        shouldAbort,
-        logger,
-      });
+    const { unconfirmed } = await watchImports(destinationTransport, {
+      fileNames: transferFileNames,
+      shouldAbort,
+      logger,
+    });
+    if (unconfirmed.length > 0) {
+      // Not a failure: the importer has these packages. Carry on with the
+      // rest of the run and report them at the end.
+      const prev = unconfirmedRef.current?.fileNames ?? [];
+      unconfirmedRef.current = {
+        transport: destinationTransport,
+        fileNames: [...prev, ...unconfirmed],
+      };
+      logWarn(`Step4${label}`, `${unconfirmed.length} import(s) unconfirmed`, unconfirmed);
+    } else {
+      log(`Step4${label}`, `✓ All blobs processed`);
     }
-    log(`Step4${label}`, `✓ All blobs processed`);
     setProgress(progressOffset + Math.round(progressShare * 0.9));
 
     // ── Step 5: Delete transfer from BOTH environments ────────────────
@@ -265,10 +304,16 @@ export function useContentTransfer() {
       isRunningRef.current = true;
 
       abortRef.current = false;
+      criticalRef.current = false;
+      setCancellable(true);
       setError(null);
       setProgress(0);
       setChunkSetsMetadata([]);
       setTransferId(config.transferId);
+      setImportStarted(false);
+      setFailedAt(null);
+      setUnconfirmedCount(0);
+      unconfirmedRef.current = null;
 
       try {
         const sourceEnv = findEnvironmentById(
@@ -337,7 +382,7 @@ export function useContentTransfer() {
           i,
           { subConfig, isMedia, label },
         ] of subTransfers.entries()) {
-          if (abortRef.current) throw new Error("Transfer aborted");
+          if (shouldAbort()) throw new Error("Transfer aborted");
           const progressOffset = i * progressShare;
           try {
             await runSingleTransfer(
@@ -365,26 +410,46 @@ export function useContentTransfer() {
           }
         }
 
-        setProgress(100);
-        setPhase("completed");
-        log("Done", `✓ Transfer complete — transferId=${config.transferId}`);
+        // Read through a getter: TS narrows the ref to null from the reset
+        // above and cannot see runSingleTransfer filling it in.
+        const pending = getUnconfirmedFiles().length;
+        if (pending > 0) {
+          setUnconfirmedCount(pending);
+          enterPhase("unconfirmed");
+          log("Done", `Transfer handed off; ${pending} import(s) unconfirmed`);
+        } else {
+          setProgress(100);
+          enterPhase("completed");
+          log("Done", `✓ Transfer complete — transferId=${config.transferId}`);
+        }
       } catch (err) {
-        if (abortRef.current) {
+        // A cancel is only honoured before anything was assembled on the
+        // destination, so reaching here means the destination is unchanged.
+        if (abortRef.current && !criticalRef.current) {
           log("Abort", "Transfer was cancelled by user");
-          setPhase("idle");
-          setProgress(0);
+          enterPhase("cancelled");
         } else {
           logError("Error", "Transfer failed", err);
-          setPhase("failed");
+          setFailedAt(phaseRef.current);
+          enterPhase("failed");
           setError(err instanceof Error ? err.message : "Transfer failed");
         }
       } finally {
+        criticalRef.current = false;
+        setCancellable(true);
         isRunningRef.current = false;
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [sdkClient, environments],
   );
+
+  /** Requests cancellation. Refused once a package is being assembled. */
+  const cancel = useCallback(() => {
+    if (criticalRef.current) return false;
+    abortRef.current = true;
+    return true;
+  }, []);
 
   const deleteTransfer = useCallback(
     async (tid: string, sourceContextId: string) => {
@@ -402,13 +467,51 @@ export function useContentTransfer() {
     [sdkClient, environments],
   );
 
+  /** Resumes watching imports that outlived the polling window. */
+  const keepWatching = useCallback(async () => {
+    const pending = unconfirmedRef.current;
+    if (!pending || isRunningRef.current) return;
+    isRunningRef.current = true;
+    abortRef.current = false;
+    enterPhase("importing");
+    try {
+      const { unconfirmed } = await watchImports(pending.transport, {
+        fileNames: pending.fileNames,
+        shouldAbort,
+        logger,
+      });
+      unconfirmedRef.current = unconfirmed.length
+        ? { transport: pending.transport, fileNames: unconfirmed }
+        : null;
+      setUnconfirmedCount(unconfirmed.length);
+      if (unconfirmed.length) {
+        enterPhase("unconfirmed");
+      } else {
+        setProgress(100);
+        enterPhase("completed");
+      }
+    } catch (err) {
+      logError("Error", "Import failed while re-checking", err);
+      setFailedAt("importing");
+      enterPhase("failed");
+      setError(err instanceof Error ? err.message : "Import failed");
+    } finally {
+      isRunningRef.current = false;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const reset = useCallback(() => {
     abortRef.current = true;
-    setPhase("idle");
+    enterPhase("idle");
     setProgress(0);
     setError(null);
     setTransferId(null);
     setChunkSetsMetadata([]);
+    setImportStarted(false);
+    setFailedAt(null);
+    setUnconfirmedCount(0);
+    unconfirmedRef.current = null;
   }, []);
 
   return {
@@ -417,6 +520,12 @@ export function useContentTransfer() {
     error,
     transferId,
     chunkSetsMetadata,
+    importStarted,
+    failedAt,
+    unconfirmedCount,
+    keepWatching,
+    cancel,
+    cancellable,
     isRunning:
       phase === "creating" ||
       phase === "preparing" ||

@@ -19,7 +19,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
 import { useContentRestore } from "@/hooks/use-content-restore";
 import { useEnvironments } from "@/hooks/use-environments";
@@ -39,8 +38,9 @@ import {
   getEnvironmentId,
   getEnvironmentLabel,
   getEnvironmentTenantId,
+  isDestructiveStrategy,
 } from "@/lib/content-transfer";
-import { ArrowLeft, ArrowRight, RotateCcw, Upload, Play } from "lucide-react";
+import { ArrowLeft, ArrowRight, Pencil, RotateCcw, Upload, Play } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 import { AddLocalEnvironmentButton } from "./add-local-environment-button";
@@ -48,9 +48,14 @@ import { DockerIcon } from "./docker-icon";
 import { EnvironmentOptionLabel } from "./environment-badge";
 import { RestorePreview } from "./restore-preview";
 import {
+  RunTechnicalDetails,
   TransferProgressDisplay,
   type ProgressStep,
 } from "./transfer-progress";
+import { DashboardLink } from "./dashboard-link";
+import { CancelRunButton } from "./cancel-run-button";
+import { RunOutcome } from "./run-outcome";
+import { WriteConfirmDialog } from "./write-confirm-dialog";
 import { WizardEnvironmentPanel, WizardShell } from "./wizard-shell";
 
 const STEPS = [
@@ -79,6 +84,10 @@ export function RestoreWizard() {
     cancellable,
     isRunning,
     cancel,
+    reset,
+    importStarted,
+    unconfirmedCount,
+    keepWatching,
   } = useContentRestore();
 
   const [currentStep, setCurrentStep] = useState(0);
@@ -87,7 +96,10 @@ export function RestoreWizard() {
   const [manifestError, setManifestError] = useState<string | null>(null);
   const [isParsing, setIsParsing] = useState(false);
   const [destinationId, setDestinationId] = useState<string | null>(null);
-  const [acknowledged, setAcknowledged] = useState(false);
+  // The Override Tree acknowledgement lives in this dialog and resets on
+  // every opening, so it can never carry over to another archive or
+  // destination.
+  const [startConfirmOpen, setStartConfirmOpen] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -100,9 +112,9 @@ export function RestoreWizard() {
   const destName = destEnv ? getEnvironmentLabel(destEnv) : "the destination";
 
   const dataTrees = manifest ? manifestDataTrees(manifest) : [];
-  const needsAcknowledgement = dataTrees.some(
-    (dt) => dt.mergeStrategy === "OverrideExistingTree",
-  );
+  const destructivePaths = dataTrees
+    .filter((dt) => isDestructiveStrategy(dt.mergeStrategy))
+    .map((dt) => dt.itemPath);
   // The archive's own tenant id is the reliable way to spot a round trip;
   // display names can repeat across environments.
   const restoringIntoSource =
@@ -144,9 +156,27 @@ export function RestoreWizard() {
     });
   }
 
+  /** Back to the destination step, archive still loaded. */
+  function editSetup() {
+    reset();
+    setCurrentStep(2);
+  }
+
+  const hasUnsavedSetup = currentStep < 4 && !!file;
+
+  const progressTitle =
+    phase === "completed"
+      ? "Restore complete"
+      : phase === "failed"
+        ? "Restore failed"
+        : phase === "cancelled"
+          ? "Restore cancelled"
+          : phase === "unconfirmed"
+            ? "Restore handed off"
+            : "Restore in progress";
+
   const step0Valid = !!manifest && !manifestError;
   const step2Valid = !!destinationId;
-  const step3Valid = !needsAcknowledgement || acknowledged;
 
   const wizardSteps = STEPS.map((step, i) => {
     if (i !== STEPS.length - 1) return step;
@@ -163,6 +193,9 @@ export function RestoreWizard() {
 
   return (
     <WizardShell
+      runNoun="restore"
+      isRunning={isRunning}
+      hasUnsavedSetup={hasUnsavedSetup}
       title="Restore from Backup"
       subtitle="Apply a previously downloaded package to an environment"
       steps={wizardSteps}
@@ -178,38 +211,47 @@ export function RestoreWizard() {
       }
       actions={
         <>
-          <Button
-            variant="outline"
-            className="w-full"
-            onClick={
-              currentStep === 4
-                ? () => router.push("/")
-                : () => setCurrentStep((s) => Math.max(s - 1, 0))
-            }
-            disabled={currentStep === 4 && isRunning}
-          >
-            <ArrowLeft className="size-4 mr-2" />
-            {currentStep === 4 ? "Back to Dashboard" : "Back"}
-          </Button>
+          {/* First step: no previous step, so Back leaves for the Dashboard. */}
+          {currentStep === 0 ? (
+            <DashboardLink
+              variant="back-button"
+              isRunning={isRunning}
+              hasUnsavedSetup={hasUnsavedSetup}
+              runNoun="restore"
+            />
+          ) : (
+            <Button
+              variant="outline"
+              className="w-full"
+              onClick={
+                currentStep === 4
+                  ? () => router.push("/")
+                  : () => setCurrentStep((s) => s - 1)
+              }
+              disabled={currentStep === 4 && isRunning}
+            >
+              <ArrowLeft className="size-4 mr-2" />
+              {currentStep === 4 ? "Back to Dashboard" : "Back"}
+            </Button>
+          )}
 
           {currentStep < 4 && (
             <Button
               className="w-full"
               onClick={
                 currentStep === 3
-                  ? startAndAdvance
+                  ? () => setStartConfirmOpen(true)
                   : () => setCurrentStep((s) => s + 1)
               }
               disabled={
                 (currentStep === 0 && !step0Valid) ||
-                (currentStep === 2 && !step2Valid) ||
-                (currentStep === 3 && !step3Valid)
+                (currentStep === 2 && !step2Valid)
               }
             >
               {currentStep === 3 ? (
                 <>
                   <Play className="size-4 mr-2" />
-                  Start Restore
+                  Start Restore…
                 </>
               ) : (
                 <>
@@ -220,24 +262,24 @@ export function RestoreWizard() {
             </Button>
           )}
 
-          {currentStep === 4 && isRunning && (
-            <Button
-              variant="outline"
-              className="w-full"
-              onClick={cancel}
-              disabled={!cancellable}
-              title={
-                cancellable
-                  ? undefined
-                  : "A package is mid-import. Stopping now would leave a file on the destination that cannot be cleaned up."
+          {/* Once the import starts the button disappears; the card explains
+              why it can't be stopped. */}
+          {currentStep === 4 && isRunning && cancellable && (
+            <CancelRunButton
+              runNoun="restore"
+              onCancel={cancel}
+              confirmDescription={
+                <>
+                  Nothing has been imported into {destName} yet, so cancelling
+                  now leaves it unchanged. You can start the restore again
+                  afterwards.
+                </>
               }
-            >
-              {cancellable ? "Cancel restore" : "Cannot cancel during import"}
-            </Button>
+            />
           )}
 
           {currentStep === 4 &&
-            (phase === "completed" || phase === "failed") && (
+            (phase === "completed" || phase === "unconfirmed") && (
               <Button
                 className="w-full"
                 onClick={() => {
@@ -284,19 +326,37 @@ export function RestoreWizard() {
             >
               <Upload className="size-8 mx-auto text-muted-foreground mb-3" />
               <p className="text-sm font-medium">
-                Drop a backup archive here, or click to browse
+                Drop a backup archive here
               </p>
               <p className="text-xs text-muted-foreground mt-1">
                 .zip files created by Create Backup
               </p>
+              {/* The real keyboard/screen-reader entry point; the zone's own
+                  click handler is a mouse convenience on top of it. */}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="mt-4"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  fileInputRef.current?.click();
+                }}
+              >
+                {file ? "Choose a different file…" : "Choose file…"}
+              </Button>
               <input
                 ref={fileInputRef}
                 type="file"
                 accept=".zip,application/zip"
-                className="hidden"
+                aria-label="Backup archive"
+                tabIndex={-1}
+                className="sr-only"
                 onChange={(e) => {
                   const picked = e.target.files?.[0];
                   if (picked) acceptFile(picked);
+                  // Allow picking the same file again after an error.
+                  e.target.value = "";
                 }}
               />
             </div>
@@ -548,9 +608,17 @@ export function RestoreWizard() {
               manifest={manifest}
               destinationContextId={destinationId}
               destinationName={destName}
-              acknowledged={acknowledged}
-              onAcknowledgedChange={setAcknowledged}
             />
+            <div className="flex justify-end gap-2 border-t pt-4 mt-6">
+              <Button variant="outline" onClick={() => setCurrentStep(2)}>
+                <ArrowLeft className="size-4 mr-2" />
+                Back
+              </Button>
+              <Button onClick={() => setStartConfirmOpen(true)}>
+                <Play className="size-4 mr-2" />
+                Start Restore…
+              </Button>
+            </div>
           </CardContent>
         </>
       )}
@@ -559,49 +627,107 @@ export function RestoreWizard() {
       {currentStep === 4 && (
         <>
           <CardHeader>
-            <CardTitle>Restore in Progress</CardTitle>
+            <CardTitle>{progressTitle}</CardTitle>
             <CardDescription>
-              Chunks are uploaded to {destName}, assembled, and imported. Do not
-              close this window while the restore is running.
+              {isRunning
+                ? `The backup is uploaded to ${destName}, then imported. Keep this tab open until it finishes.`
+                : `Into ${destName}`}
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-6">
             <TransferProgressDisplay
               phase={phase}
               progress={progress}
-              error={error}
               detail={detail}
-              chunkSetsMetadata={chunkSetsMetadata}
-              transferId={null}
               steps={RESTORE_PROGRESS_STEPS}
             />
 
             {isRunning && !cancellable && (
-              <Alert variant="warning">
-                <AlertDescription>
-                  A package is being assembled and imported. Cancelling now
-                  would strand a file on the destination that nothing collects
-                  and no API can delete, so the restore has to finish this step.
-                </AlertDescription>
-              </Alert>
+              <p role="status" className="text-sm text-muted-foreground">
+                Importing into {destName}. This step has to finish once it
+                starts, so it can&apos;t be cancelled. Keep this tab open.
+              </p>
             )}
 
-            {phase === "completed" && (
-              <>
-                <Separator />
-                <Alert variant="success">
-                  <AlertDescription>
-                    Restore complete. The imported package remains on {destName}{" "}
-                    as a retained source file — Sitecore keeps it for import
-                    history and it cannot be removed through the Marketplace
-                    SDK.
-                  </AlertDescription>
-                </Alert>
-              </>
-            )}
+            <RunOutcome
+              phase={phase}
+              runNoun="restore"
+              destinationName={destName}
+              error={error}
+              importStarted={importStarted}
+              unconfirmedCount={unconfirmedCount}
+              completedSummary={
+                <>
+                  <p>
+                    {dataTrees.length} path{dataTrees.length !== 1 ? "s" : ""}{" "}
+                    restored into{" "}
+                    <span className="font-medium">{destName}</span>.
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    Sitecore keeps the imported package on {destName} as part
+                    of its import history.
+                  </p>
+                </>
+              }
+              actions={
+                phase === "failed" || phase === "cancelled" ? (
+                  <>
+                    <Button size="sm" onClick={startAndAdvance}>
+                      <RotateCcw className="size-4 mr-2" />
+                      {phase === "cancelled" ? "Start again" : "Try again"}
+                    </Button>
+                    <Button size="sm" variant="outline" onClick={editSetup}>
+                      <Pencil className="size-4 mr-2" />
+                      Edit setup
+                    </Button>
+                  </>
+                ) : phase === "unconfirmed" ? (
+                  <Button size="sm" onClick={keepWatching}>
+                    Keep waiting
+                  </Button>
+                ) : null
+              }
+            />
+
+            <RunTechnicalDetails
+              chunkSetsMetadata={chunkSetsMetadata}
+              transferId={null}
+            />
+
           </CardContent>
         </>
       )}
+      <WriteConfirmDialog
+        open={startConfirmOpen}
+        onOpenChange={setStartConfirmOpen}
+        onConfirm={() => {
+          setStartConfirmOpen(false);
+          startAndAdvance();
+        }}
+        title={`Restore into ${destName}?`}
+        route={{
+          fromLabel: "Backup",
+          fromName: manifest?.sourceTenantName ?? file?.name ?? "Backup archive",
+          toName: destName,
+        }}
+        description={
+          <>
+            {dataTrees.length} path{dataTrees.length !== 1 ? "s" : ""} will be
+            imported. This can&apos;t be undone from this app.
+          </>
+        }
+        destructivePaths={destructivePaths}
+        destructiveExplanation={
+          <>
+            <span className="font-medium text-foreground">Override Tree</span>{" "}
+            deletes items in {destName} that aren&apos;t in the backup. The
+            archive can&apos;t be read ahead of time, so they can&apos;t be
+            listed. It applies under:
+          </>
+        }
+        confirmLabel="Start Restore"
+      />
+
     </WizardShell>
   );
 }

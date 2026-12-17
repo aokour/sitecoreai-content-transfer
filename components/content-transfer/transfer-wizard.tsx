@@ -12,22 +12,27 @@ import {
 } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { Stepper } from "@/components/ui/stepper";
-import { Timeline } from "@/components/ui/timeline";
 import { EnvironmentSelector } from "./environment-selector";
 import { InlineItemSelector } from "./inline-item-selector";
+import { CancelRunButton } from "./cancel-run-button";
+import { DashboardLink, useBeforeUnloadGuard } from "./dashboard-link";
 import { ItemSelectionSummary } from "./item-selection-summary";
-import { TransferProgressDisplay } from "./transfer-progress";
+import { RouteTimeline } from "./route-timeline";
+import { RunOutcome } from "./run-outcome";
+import { WriteConfirmDialog } from "./write-confirm-dialog";
+import { TransferReview } from "./transfer-review";
+import { RunTechnicalDetails, TransferProgressDisplay } from "./transfer-progress";
 import { useContentTransfer } from "@/hooks/use-content-transfer";
 import { useEnvironments } from "@/hooks/use-environments";
 import type { ItemSelection } from "@/lib/content-transfer";
 import {
   compileDataTrees,
   generateTransferId,
+  isDestructiveStrategy,
   getEnvironmentId,
   getEnvironmentLabel,
 } from "@/lib/content-transfer";
-import { ArrowLeft, ArrowRight, RotateCcw } from "lucide-react";
-import Link from "next/link";
+import { ArrowLeft, ArrowRight, Pencil, RotateCcw } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 
@@ -56,6 +61,13 @@ export function TransferWizard({
     transferId,
     chunkSetsMetadata,
     isRunning,
+    importStarted,
+    failedAt,
+    unconfirmedCount,
+    keepWatching,
+    cancel,
+    cancellable,
+    reset,
   } = useContentTransfer();
 
   // ── Step state ────────────────────────────────────────────────────────────
@@ -117,31 +129,79 @@ export function TransferWizard({
   // Guard so StrictMode double-invocation only fires startTransfer once
   const transferStartedRef = useRef(false);
 
+  // Every run gets a fresh transferId, so "Try again" never collides with the
+  // failed attempt's records on either environment.
+  function launch() {
+    if (!sourceId || !destinationId || !sourceEnv || !destEnv) return;
+    transferStartedRef.current = true;
+    startTransfer({
+      transferId: generateTransferId(),
+      label: label.trim() || "Content Transfer",
+      sourceContextId: sourceId,
+      destinationContextId: destinationId,
+      sourceTenantName: getEnvironmentLabel(sourceEnv),
+      destinationTenantName: getEnvironmentLabel(destEnv),
+      dataTrees,
+    });
+  }
+
   // ── Kick off transfer when entering step 3 ────────────────────────────────
   useEffect(() => {
     if (currentStep === 3 && phase === "idle" && !transferStartedRef.current) {
-      if (!sourceId || !destinationId || !sourceEnv || !destEnv) return;
-      transferStartedRef.current = true;
-      const tid = generateTransferId();
-      startTransfer({
-        transferId: tid,
-        label: label.trim() || "Content Transfer",
-        sourceContextId: sourceId,
-        destinationContextId: destinationId,
-        sourceTenantName: getEnvironmentLabel(sourceEnv),
-        destinationTenantName: getEnvironmentLabel(destEnv),
-        dataTrees,
-      });
+      launch();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentStep]);
 
+  /** Same setup, new run. */
+  function retry() {
+    reset();
+    launch();
+  }
+
+  /** Back to the item step with everything still selected. */
+  function editSetup() {
+    reset();
+    transferStartedRef.current = false;
+    setCurrentStep(1);
+  }
+
+  useBeforeUnloadGuard(isRunning);
+  const hasUnsavedSetup =
+    currentStep < 3 && (selections.length > 0 || currentStep > 0);
+
+  const progressTitle =
+    phase === "completed"
+      ? "Transfer complete"
+      : phase === "failed"
+        ? "Transfer failed"
+        : phase === "unconfirmed"
+          ? "Transfer handed off"
+          : phase === "cancelled"
+            ? "Transfer cancelled"
+            : "Transfer in progress";
+
   // ── Navigation ────────────────────────────────────────────────────────────
+  // Leaving Review never starts the run directly: it goes through the
+  // confirmation dialog, which is the only path into step 3.
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const sourceName = sourceEnv ? getEnvironmentLabel(sourceEnv) : "the source";
+  const destinationName = destEnv
+    ? getEnvironmentLabel(destEnv)
+    : "the destination";
+
+  function requestStart() {
+    setConfirmOpen(true);
+  }
+  function confirmStart() {
+    setConfirmOpen(false);
+    setCurrentStep(3);
+  }
   function goNext() {
     setCurrentStep((s) => Math.min(s + 1, 3));
   }
   function goBack() {
-    setCurrentStep((s) => Math.max(s - 1, 0));
+    setCurrentStep((s) => s - 1);
   }
 
   // ── Render ────────────────────────────────────────────────────────────────
@@ -149,13 +209,11 @@ export function TransferWizard({
     <div className="flex min-h-screen bg-background">
       {/* ── Sidebar — sticky so it never scrolls ─────────────────────────── */}
       <aside className="w-64 shrink-0 border-r bg-card flex flex-col px-6 py-6 gap-5 sticky top-0 h-screen overflow-y-auto">
-        {/* Dashboard link */}
-        <Button variant="ghost" size="sm" className="w-fit -ml-2" asChild>
-          <Link href="/" prefetch={false}>
-            <ArrowLeft className="size-4 mr-2" />
-            Dashboard
-          </Link>
-        </Button>
+        <DashboardLink
+          isRunning={isRunning}
+          hasUnsavedSetup={hasUnsavedSetup}
+          runNoun="transfer"
+        />
 
         {/* Page title */}
         <div className="flex items-center gap-2">
@@ -179,84 +237,70 @@ export function TransferWizard({
               Transfer Route
             </p>
             <div className="rounded-md border bg-muted/30 p-3">
-              <Timeline.Root size="sm">
-                <Timeline.Item>
-                  <Timeline.Separator>
-                    <Timeline.Indicator
-                      size="sm"
-                      className="size-2 bg-primary"
-                    />
-                    <Timeline.Connector />
-                  </Timeline.Separator>
-                  <Timeline.Content className="gap-0.5 pb-2">
-                    <Timeline.Description className="text-[10px] font-semibold uppercase tracking-wide text-primary">
-                      Source
-                    </Timeline.Description>
-                    <Timeline.Title className="text-xs font-medium break-words">
-                      {getEnvironmentLabel(sourceEnv)}
-                    </Timeline.Title>
-                  </Timeline.Content>
-                </Timeline.Item>
-                <Timeline.Item>
-                  <Timeline.Separator>
-                    <Timeline.Indicator
-                      size="sm"
-                      className="size-2 bg-success-fg"
-                    />
-                  </Timeline.Separator>
-                  <Timeline.Content className="gap-0.5">
-                    <Timeline.Description className="text-[10px] font-semibold uppercase tracking-wide text-success-fg">
-                      Destination
-                    </Timeline.Description>
-                    <Timeline.Title className="text-xs font-medium break-words">
-                      {getEnvironmentLabel(destEnv)}
-                    </Timeline.Title>
-                  </Timeline.Content>
-                </Timeline.Item>
-              </Timeline.Root>
+              <RouteTimeline
+                fromName={getEnvironmentLabel(sourceEnv)}
+                toName={getEnvironmentLabel(destEnv)}
+              />
             </div>
           </div>
         )}
 
         {/* Navigation buttons */}
         <div className="flex flex-col gap-2">
-          {/* Back button */}
-          <Button
-            variant="outline"
-            className="w-full"
-            onClick={currentStep === 3 ? () => router.push("/") : goBack}
-            disabled={currentStep === 3 && isRunning}
-          >
-            {currentStep === 3 ? (
-              <>
-                <ArrowLeft className="size-4 mr-2" />
-                Back to Dashboard
-              </>
-            ) : (
-              <>
-                <ArrowLeft className="size-4 mr-2" />
-                Back
-              </>
-            )}
-          </Button>
+          {/* Back button — on the first step there is no previous step, so
+              it leaves for the Dashboard (with the same discard check). */}
+          {currentStep === 0 ? (
+            <DashboardLink
+              variant="back-button"
+              isRunning={isRunning}
+              hasUnsavedSetup={hasUnsavedSetup}
+              runNoun="transfer"
+            />
+          ) : (
+            <Button
+              variant="outline"
+              className="w-full"
+              onClick={currentStep === 3 ? () => router.push("/") : goBack}
+              disabled={currentStep === 3 && isRunning}
+            >
+              <ArrowLeft className="size-4 mr-2" />
+              {currentStep === 3 ? "Back to Dashboard" : "Back"}
+            </Button>
+          )}
 
           {/* Forward navigation for steps 0–2 */}
           {currentStep < 3 && (
             <Button
               className="w-full"
-              onClick={goNext}
+              onClick={currentStep === 2 ? requestStart : goNext}
               disabled={
                 (currentStep === 0 && !step0Valid) ||
                 (currentStep === 1 && !step1Valid)
               }
             >
-              {currentStep === 2 ? "Start Transfer" : "Next"}
+              {currentStep === 2 ? "Start Transfer…" : "Next"}
               {currentStep !== 2 && <ArrowRight className="size-4 ml-2" />}
             </Button>
           )}
 
+          {/* Cancel while it is still safe; afterwards the card explains why
+              the run has to finish. */}
+          {currentStep === 3 && isRunning && cancellable && (
+            <CancelRunButton
+              runNoun="transfer"
+              onCancel={cancel}
+              confirmDescription={
+                <>
+                  Nothing has been imported into {destinationName} yet, so
+                  cancelling now leaves it unchanged. You can start the
+                  transfer again afterwards.
+                </>
+              }
+            />
+          )}
+
           {/* Step 3 completion actions */}
-          {currentStep === 3 && phase === "completed" && (
+          {currentStep === 3 && (phase === "completed" || phase === "unconfirmed") && (
             <Button
               className="w-full"
               onClick={() => {
@@ -342,46 +386,27 @@ export function TransferWizard({
               <CardHeader>
                 <CardTitle>Review Transfer</CardTitle>
                 <CardDescription>
-                  Confirm the details below before starting the transfer. This
-                  operation will move content from the source environment to the
-                  destination environment.
+                  Check what this transfer will write into {destinationName}{" "}
+                  before you start it.
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-6">
-                {/* Environments summary */}
-                <div className="rounded-lg border p-4 space-y-3">
-                  <h4 className="text-sm font-medium">Environments</h4>
-                  <div className="flex items-center gap-3 text-sm">
-                    <div className="flex-1 rounded-md bg-muted p-2.5 text-center">
-                      <p className="font-medium">
-                        {sourceEnv ? getEnvironmentLabel(sourceEnv) : ""}
-                      </p>
-                      <p className="text-xs text-muted-foreground mt-0.5">
-                        Source
-                      </p>
-                    </div>
-                    <ArrowRight className="size-5 text-muted-foreground shrink-0" />
-                    <div className="flex-1 rounded-md bg-muted p-2.5 text-center">
-                      <p className="font-medium">
-                        {destEnv ? getEnvironmentLabel(destEnv) : ""}
-                      </p>
-                      <p className="text-xs text-muted-foreground mt-0.5">
-                        Destination
-                      </p>
-                    </div>
-                  </div>
+                <TransferReview
+                  selections={selections}
+                  label={label}
+                  sourceName={sourceName}
+                  destinationName={destinationName}
+                  destinationContextId={destinationId}
+                  onEditEnvironments={() => setCurrentStep(0)}
+                  onEditItems={() => setCurrentStep(1)}
+                />
+                <div className="flex justify-end gap-2 border-t pt-4">
+                  <Button variant="outline" onClick={goBack}>
+                    <ArrowLeft className="size-4 mr-2" />
+                    Back
+                  </Button>
+                  <Button onClick={requestStart}>Start Transfer…</Button>
                 </div>
-
-                {/* Label */}
-                {label && (
-                  <div className="rounded-lg border p-4">
-                    <h4 className="text-sm font-medium mb-1">Label</h4>
-                    <p className="text-sm text-muted-foreground">{label}</p>
-                  </div>
-                )}
-
-                {/* Items */}
-                <ItemSelectionSummary selections={selections} />
               </CardContent>
             </>
           )}
@@ -390,17 +415,65 @@ export function TransferWizard({
           {currentStep === 3 && (
             <>
               <CardHeader>
-                <CardTitle>Transfer in Progress</CardTitle>
+                <CardTitle>{progressTitle}</CardTitle>
                 <CardDescription>
-                  The transfer is being orchestrated. Do not close this window
-                  while the transfer is running.
+                  {isRunning
+                    ? `Copying content from ${sourceName} into ${destinationName}. Keep this tab open until it finishes.`
+                    : `${sourceName} → ${destinationName}`}
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-6">
                 <TransferProgressDisplay
                   phase={phase}
                   progress={progress}
+                  stoppedAt={failedAt}
+                />
+
+                {isRunning && !cancellable && (
+                  <p role="status" className="text-sm text-muted-foreground">
+                    Importing into {destinationName}. This step has to finish
+                    once it starts, so it can&apos;t be cancelled. Keep this tab
+                    open.
+                  </p>
+                )}
+
+                <RunOutcome
+                  phase={phase}
+                  runNoun="transfer"
+                  destinationName={destinationName}
                   error={error}
+                  importStarted={importStarted}
+                  unconfirmedCount={unconfirmedCount}
+                  completedSummary={
+                    <p>
+                      {dataTrees.length} path{dataTrees.length !== 1 ? "s" : ""}{" "}
+                      from{" "}
+                      <span className="font-medium">{sourceName}</span> imported
+                      into{" "}
+                      <span className="font-medium">{destinationName}</span>.
+                    </p>
+                  }
+                  actions={
+                    phase === "failed" || phase === "cancelled" ? (
+                      <>
+                        <Button size="sm" onClick={retry}>
+                          <RotateCcw className="size-4 mr-2" />
+                          {phase === "cancelled" ? "Start again" : "Try again"}
+                        </Button>
+                        <Button size="sm" variant="outline" onClick={editSetup}>
+                          <Pencil className="size-4 mr-2" />
+                          Edit setup
+                        </Button>
+                      </>
+                    ) : phase === "unconfirmed" ? (
+                      <Button size="sm" onClick={keepWatching}>
+                        Keep waiting
+                      </Button>
+                    ) : null
+                  }
+                />
+
+                <RunTechnicalDetails
                   chunkSetsMetadata={chunkSetsMetadata}
                   transferId={transferId}
                 />
@@ -420,6 +493,31 @@ export function TransferWizard({
           )}
         </Card>
       </main>
+
+      <WriteConfirmDialog
+        open={confirmOpen}
+        onOpenChange={setConfirmOpen}
+        onConfirm={confirmStart}
+        title={`Write to ${destinationName}?`}
+        route={{ fromName: sourceName, toName: destinationName }}
+        description={
+          <>
+            {dataTrees.length} path{dataTrees.length !== 1 ? "s" : ""} will be
+            copied. This can&apos;t be undone from this app.
+          </>
+        }
+        destructivePaths={selections
+          .filter((s) => isDestructiveStrategy(s.mergeStrategy))
+          .map((s) => (s.kind === "item" ? s.itemPath : `${s.parentPath}/*`))}
+        destructiveExplanation={
+          <>
+            <span className="font-medium text-foreground">Override Tree</span>{" "}
+            deletes items in {destinationName} that aren&apos;t in {sourceName},
+            under:
+          </>
+        }
+        confirmLabel="Start Transfer"
+      />
     </div>
   );
 }

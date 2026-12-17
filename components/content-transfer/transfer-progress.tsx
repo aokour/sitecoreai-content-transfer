@@ -1,8 +1,11 @@
 "use client";
 
-import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
-import { Separator } from "@/components/ui/separator";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
 import { Spinner } from "@/components/ui/spinner";
 import {
   Table,
@@ -13,12 +16,8 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import type { ChunkSetMetadata, TransferPhase } from "@/lib/content-transfer";
-import {
-  TRANSFER_PHASE_LABELS,
-  getPhaseColorScheme,
-  isActivePhase,
-} from "@/lib/content-transfer";
-import { CheckCircle2, XCircle } from "lucide-react";
+import { TRANSFER_PHASE_LABELS, isActivePhase } from "@/lib/content-transfer";
+import { Ban, CheckCircle2, ChevronRight, Clock, XCircle } from "lucide-react";
 
 export interface ProgressStep {
   key: TransferPhase;
@@ -36,24 +35,22 @@ const TRANSFER_STEPS: ProgressStep[] = [
 interface TransferProgressProps {
   phase: TransferPhase;
   progress: number;
-  error: string | null;
-  chunkSetsMetadata: ChunkSetMetadata[];
-  transferId: string | null;
   /** Overrides the step breakdown so backup and restore can show their own
    *  phases. Defaults to the transfer sequence. */
   steps?: ProgressStep[];
   /** Extra detail rendered under the status header, e.g. the current chunk. */
   detail?: string | null;
+  /** For a failed run: the phase it was in when it stopped. Earlier steps
+   *  show as done and that step as where it stopped. */
+  stoppedAt?: TransferPhase | null;
 }
 
 export function TransferProgressDisplay({
   phase,
   progress,
-  error,
-  chunkSetsMetadata,
-  transferId,
   steps = TRANSFER_STEPS,
   detail,
+  stoppedAt,
 }: TransferProgressProps) {
   const isActive = isActivePhase(phase);
 
@@ -68,26 +65,22 @@ export function TransferProgressDisplay({
         {phase === "failed" && (
           <XCircle className="size-5 text-danger-fg" />
         )}
+        {phase === "unconfirmed" && (
+          <Clock className="size-5 text-warning-fg" />
+        )}
+        {phase === "cancelled" && (
+          <Ban className="size-5 text-muted-foreground" />
+        )}
         <div className="space-y-1 flex-1">
-          <div className="flex items-center gap-2">
-            <span className="font-medium">{TRANSFER_PHASE_LABELS[phase]}</span>
-            <Badge colorScheme={getPhaseColorScheme(phase)} size="sm">
-              {phase}
-            </Badge>
-          </div>
+          <p className="font-medium">{TRANSFER_PHASE_LABELS[phase]}</p>
           {detail && (
             <p className="text-xs text-muted-foreground">{detail}</p>
-          )}
-          {transferId && (
-            <p className="text-xs text-muted-foreground font-mono">
-              ID: {transferId}
-            </p>
           )}
         </div>
       </div>
 
       {/* Progress bar */}
-      {phase !== "idle" && (
+      {phase !== "idle" && phase !== "cancelled" && (
         <div className="space-y-1.5">
           <div className="flex justify-between text-xs text-muted-foreground">
             <span>Progress</span>
@@ -107,17 +100,27 @@ export function TransferProgressDisplay({
         {steps.map((step) => {
           // Terminal phases sit past every step, so a completed or failed run
           // resolves each box against the sequence it actually ran.
+          // An unconfirmed run is still importing server-side, so it reads as
+          // the last step being in progress rather than everything done.
+          const effectivePhase: TransferPhase =
+            phase === "unconfirmed" ? steps[steps.length - 1].key : phase;
           const phases: TransferPhase[] = [
             ...steps.map((s) => s.key),
             "completed",
             "failed",
+            "cancelled",
           ];
           const stepIndex = phases.indexOf(step.key);
-          const currentIndex = phases.indexOf(phase);
+          const currentIndex = phases.indexOf(effectivePhase);
 
-          let stepStatus: "completed" | "active" | "pending" = "pending";
-          if (phase === "failed" && currentIndex > stepIndex) {
-            stepStatus = "completed";
+          let stepStatus: "completed" | "active" | "pending" | "stopped" =
+            "pending";
+          if (phase === "failed" || phase === "cancelled") {
+            // Only mark progress we actually know about; without a stopping
+            // point the boxes stay neutral rather than claim steps finished.
+            const stopIndex = stoppedAt ? phases.indexOf(stoppedAt) : -1;
+            if (stopIndex >= 0 && stepIndex < stopIndex) stepStatus = "completed";
+            else if (stopIndex === stepIndex) stepStatus = "stopped";
           } else if (phase === "completed") {
             stepStatus = "completed";
           } else if (currentIndex > stepIndex) {
@@ -134,7 +137,9 @@ export function TransferProgressDisplay({
                   ? "border-primary/30 bg-primary/5 text-primary"
                   : stepStatus === "active"
                     ? "border-primary bg-primary/10 text-primary font-medium"
-                    : "border-border text-muted-foreground"
+                    : stepStatus === "stopped"
+                      ? "border-danger-fg/50 bg-danger-bg text-danger-fg font-medium"
+                      : "border-border text-muted-foreground"
               }`}
             >
               {step.label}
@@ -143,20 +148,48 @@ export function TransferProgressDisplay({
         })}
       </div>
 
-      {/* Error */}
-      {error && (
-        <div className="rounded-md border border-danger-fg/30 bg-danger-bg p-3">
-          <p className="text-sm text-danger-fg font-medium">Error</p>
-          <p className="text-sm text-danger-fg mt-1">{error}</p>
-        </div>
-      )}
+    </div>
+  );
+}
 
-      {/* Chunk sets metadata */}
+/**
+ * What was packaged, as one plain line, with the IDs behind it collapsed.
+ * Rendered after the run's outcome so the result reads first.
+ */
+export function RunTechnicalDetails({
+  chunkSetsMetadata,
+  transferId,
+}: {
+  chunkSetsMetadata: ChunkSetMetadata[];
+  transferId: string | null;
+}) {
+  const totalItems = chunkSetsMetadata.reduce(
+    (sum, cs) => sum + (cs.TotalItemCount ?? 0),
+    0,
+  );
+  if (chunkSetsMetadata.length === 0 && !transferId) return null;
+
+  return (
+    <div className="space-y-2">
       {chunkSetsMetadata.length > 0 && (
-        <>
-          <Separator />
-          <div className="space-y-3">
-            <h4 className="text-sm font-medium">Chunk Sets</h4>
+        <p className="text-xs text-muted-foreground">
+          {totalItems.toLocaleString()} item{totalItems !== 1 ? "s" : ""} in{" "}
+          {chunkSetsMetadata.length} package
+          {chunkSetsMetadata.length !== 1 ? "s" : ""}
+        </p>
+      )}
+      <Collapsible>
+        <CollapsibleTrigger className="group flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
+          <ChevronRight className="size-3.5 transition-transform group-data-[state=open]:rotate-90" />
+          Technical details
+        </CollapsibleTrigger>
+        <CollapsibleContent className="mt-2 space-y-2">
+          {transferId && (
+            <p className="text-xs text-muted-foreground font-mono">
+              Transfer ID: {transferId}
+            </p>
+          )}
+          {chunkSetsMetadata.length > 0 && (
             <Table>
               <TableHeader>
                 <TableRow>
@@ -169,9 +202,7 @@ export function TransferProgressDisplay({
                 {chunkSetsMetadata.map((cs) => (
                   <TableRow key={cs.ChunkSetId}>
                     <TableCell className="font-mono text-xs">
-                      {cs.ChunkSetId.length > 20
-                        ? `${cs.ChunkSetId.slice(0, 8)}...${cs.ChunkSetId.slice(-4)}`
-                        : cs.ChunkSetId}
+                      {cs.ChunkSetId}
                     </TableCell>
                     <TableCell className="text-right">{cs.ChunkCount}</TableCell>
                     <TableCell className="text-right">
@@ -181,9 +212,9 @@ export function TransferProgressDisplay({
                 ))}
               </TableBody>
             </Table>
-          </div>
-        </>
-      )}
+          )}
+        </CollapsibleContent>
+      </Collapsible>
     </div>
   );
 }

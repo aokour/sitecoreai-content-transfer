@@ -1,13 +1,11 @@
 "use client";
 
 import { ContentTransferMark } from "@/components/app-brand";
-import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { Stepper } from "@/components/ui/stepper";
-import { ArrowLeft } from "lucide-react";
-import Link from "next/link";
 import type { ReactNode } from "react";
+import { DashboardLink, useBeforeUnloadGuard } from "./dashboard-link";
 
 export interface WizardStep {
   label: string;
@@ -25,6 +23,12 @@ interface WizardShellProps {
   /** Navigation and any step-specific actions. */
   actions: ReactNode;
   children: ReactNode;
+  /** "backup" | "restore", used in the leave-guard copy. */
+  runNoun: string;
+  /** A run is in flight: the Dashboard link locks and closing the tab asks first. */
+  isRunning: boolean;
+  /** Leaving would discard choices the user has made. */
+  hasUnsavedSetup: boolean;
 }
 
 /**
@@ -40,16 +44,19 @@ export function WizardShell({
   aside,
   actions,
   children,
+  runNoun,
+  isRunning,
+  hasUnsavedSetup,
 }: WizardShellProps) {
+  useBeforeUnloadGuard(isRunning);
   return (
     <div className="flex min-h-screen bg-background">
       <aside className="w-64 shrink-0 border-r bg-card flex flex-col px-6 py-6 gap-5 sticky top-0 h-screen overflow-y-auto">
-        <Button variant="ghost" size="sm" className="w-fit -ml-2" asChild>
-          <Link href="/" prefetch={false}>
-            <ArrowLeft className="size-4 mr-2" />
-            Dashboard
-          </Link>
-        </Button>
+        <DashboardLink
+          isRunning={isRunning}
+          hasUnsavedSetup={hasUnsavedSetup}
+          runNoun={runNoun}
+        />
 
         <div className="flex items-center gap-2">
           <ContentTransferMark className="size-6 shrink-0 rounded-[1.3px] ring-1 ring-black/10 dark:ring-white/15" />

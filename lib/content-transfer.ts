@@ -24,7 +24,13 @@ export type TransferPhase =
   // Restore-only: reading chunks back out of the archive.
   | "reading"
   | "completed"
-  | "failed";
+  | "failed"
+  // The user stopped the run at a safe point; nothing was imported.
+  | "cancelled"
+  // Every package was handed to the destination's importer, but the app
+  // stopped watching before the importer reported back. The content may still
+  // arrive; this is deliberately not "failed".
+  | "unconfirmed";
 
 export interface DataTreeItem {
   itemPath: string;
@@ -234,21 +240,56 @@ export const MERGE_STRATEGY_OPTIONS: { value: MergeStrategy; label: string; desc
   {
     value: "OverrideExistingTree",
     label: "Override Tree",
-    description: "Override the entire tree rooted at this item",
+    description:
+      "Replace the whole tree rooted at this item. Items in the destination that aren't in the source are deleted.",
   },
 ];
 
+/** The same strategies described for a backup, which has no destination
+ *  yet: the choice is saved in the archive and applied when it is restored. */
+const BACKUP_STRATEGY_DESCRIPTIONS: Record<MergeStrategy, string> = {
+  OverrideExistingItem:
+    "When restored, overwrites items that already exist in the destination",
+  KeepExistingItem:
+    "When restored, leaves items that already exist in the destination untouched",
+  LatestWin:
+    "When restored, keeps whichever copy of each item was changed most recently",
+  OverrideExistingTree:
+    "When restored, replaces the whole tree. Items in the destination that aren't in the backup are deleted.",
+};
+
+export function strategyDescription(
+  strategy: MergeStrategy,
+  mode: "transfer" | "backup" = "transfer",
+): string {
+  if (mode === "backup") return BACKUP_STRATEGY_DESCRIPTIONS[strategy];
+  return (
+    MERGE_STRATEGY_OPTIONS.find((o) => o.value === strategy)?.description ?? ""
+  );
+}
+
+/** Strategies that can delete content in the destination, not just add or
+ *  overwrite it. These always get danger styling and an explicit
+ *  acknowledgement before a run starts. */
+export function isDestructiveStrategy(strategy: MergeStrategy): boolean {
+  return strategy === "OverrideExistingTree";
+}
+
 export const TRANSFER_PHASE_LABELS: Record<TransferPhase, string> = {
   idle: "Not started",
-  creating: "Creating transfer...",
-  preparing: "Packaging content...",
-  transferring: "Transferring chunks...",
-  importing: "Importing to destination...",
-  downloading: "Downloading chunks...",
-  archiving: "Writing archive...",
-  reading: "Reading archive...",
+  // Shared by transfer, backup and restore, so kept free of flow-specific
+  // nouns and of implementation terms like "chunks".
+  creating: "Starting…",
+  preparing: "Packaging content…",
+  transferring: "Sending content…",
+  importing: "Importing into the destination…",
+  downloading: "Downloading content…",
+  archiving: "Writing archive…",
+  reading: "Reading archive…",
   completed: "Completed",
   failed: "Failed",
+  cancelled: "Cancelled",
+  unconfirmed: "Import still running",
 };
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -271,21 +312,6 @@ export const ACTIVE_PHASES: TransferPhase[] = [
 
 export function isActivePhase(phase: TransferPhase): boolean {
   return ACTIVE_PHASES.includes(phase);
-}
-
-export type StatusColorScheme = "neutral" | "primary" | "success" | "danger" | "warning";
-
-export function getPhaseColorScheme(phase: TransferPhase): StatusColorScheme {
-  switch (phase) {
-    case "completed":
-      return "success";
-    case "failed":
-      return "danger";
-    case "idle":
-      return "neutral";
-    default:
-      return "primary";
-  }
 }
 
 export function generateTransferId(): string {
