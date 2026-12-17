@@ -19,9 +19,14 @@ export interface DualTreeNode {
   path: string;
   /** true if EITHER side reports children */
   hasChildren: boolean;
+  /** Source-side template */
   template?: { name: string };
-  /** Icon URL from Sitecore — resolve via useSitecoreIcon() before rendering */
+  /** Destination-side template — differs from `template` when an item was re-templated */
+  destTemplate?: { name: string };
+  /** Source-side icon URL from Sitecore — resolve via useSitecoreIcon() before rendering */
   icon?: string;
+  /** Destination-side icon URL (served by the destination CM) */
+  destIcon?: string;
   existsInSource: boolean;
   existsInDestination: boolean;
   /** ISO string from the source __Updated field */
@@ -217,6 +222,8 @@ function mergeNodes(
       existing.destUpdated = n.updated?.value;
       existing.destUpdatedBy = n.updatedBy?.value;
       existing.destRevision = n.revision?.value;
+      existing.destIcon = n.icon;
+      existing.destTemplate = n.template;
       // If either side has children, the merged node reports children
       existing.hasChildren = existing.hasChildren || n.hasChildren;
       // Use __Revision as primary diff signal — it's a GUID Sitecore regenerates
@@ -239,8 +246,8 @@ function mergeNodes(
         name: n.name,
         path: n.path,
         hasChildren: n.hasChildren,
-        template: n.template,
-        icon: n.icon,
+        destTemplate: n.template,
+        destIcon: n.icon,
         existsInSource: false,
         existsInDestination: true,
         destUpdated: n.updated?.value,

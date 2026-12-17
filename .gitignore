@@ -40,3 +40,6 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 .env*.local
+
+# generated from assets/sitecore-icons-16x16.zip (scripts/extract-sitecore-icons.ts)
+/public/sitecore-icons/
