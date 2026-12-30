@@ -22,6 +22,7 @@ import {
 import { Kbd } from "@/components/ui/kbd";
 import { Separator } from "@/components/ui/separator";
 import type { DualTreeNode } from "@/hooks/use-dual-tree";
+import { setFirstRunTipSeen } from "@/hooks/use-first-run-tip";
 import { useDualTree } from "@/hooks/use-dual-tree";
 import {
   compileDataTrees,
@@ -47,6 +48,7 @@ import {
 import { useMemo, useState } from "react";
 import { cn } from "@/lib/utils";
 import { ItemFieldComparison } from "./item-field-comparison";
+import { ItemPickerGuide } from "./item-picker-guide";
 import { DualTreePane, type TreeSelectionApi } from "./sitecore-item-tree";
 import { TemplateNamesToggle } from "./template-names-toggle";
 
@@ -182,6 +184,9 @@ export function InlineItemSelector({
       ]);
     }
     setAddModal(null);
+    // Whoever has added an item no longer needs the "New here?" prompts.
+    setFirstRunTipSeen("item-picker", true);
+    setFirstRunTipSeen("dashboard-intro", true);
   }
 
   function updateItem(
@@ -290,7 +295,7 @@ export function InlineItemSelector({
             </span>
           </>
         )}
-        <span className="hidden lg:flex items-center gap-1 ml-auto">
+        <span className="hidden min-[108rem]:flex items-center gap-1 ml-auto">
           <Kbd>↑</Kbd>
           <Kbd>↓</Kbd> move
           <Kbd className="ml-2">→</Kbd> expand
@@ -299,15 +304,17 @@ export function InlineItemSelector({
         </span>
         {/* View option for the trees below — sits with the legend, which
             already describes how rows are drawn. The key hint above takes the
-            right edge on wide screens; below lg the toggle does. */}
-        <TemplateNamesToggle className="ml-auto lg:ml-0" />
+            right edge on wide screens; otherwise the toggle does (the keys are
+            also listed in Tips and Help). */}
+        <TemplateNamesToggle className="ml-auto min-[108rem]:ml-0" />
+        <ItemPickerGuide mode={mode} />
       </div>
 
       {/* Column headers */}
       <div
         className={cn(
           "grid border rounded-t-lg overflow-hidden",
-          isBackup ? "grid-cols-1" : "grid-cols-2 divide-x",
+          isBackup ? "grid-cols-1" : "grid-cols-[3fr_2fr] divide-x md:grid-cols-2",
         )}
       >
         <div className="px-4 py-2.5 bg-muted/30">
@@ -340,10 +347,10 @@ export function InlineItemSelector({
           <div
             className={cn(
               "grid",
-              isBackup ? "grid-cols-1" : "grid-cols-2 divide-x",
+              isBackup ? "grid-cols-1" : "grid-cols-[3fr_2fr] divide-x md:grid-cols-2",
             )}
           >
-            <div className="px-3 py-2 min-w-0">
+            <div className="@container/pane px-1 py-2 min-w-0 sm:px-3">
               <DualTreePane
                 side="source"
                 rootPath={TREE_ROOT}
@@ -366,7 +373,7 @@ export function InlineItemSelector({
               />
             </div>
             {!isBackup && (
-              <div className="px-3 py-2 min-w-0">
+              <div className="@container/pane px-1 py-2 min-w-0 sm:px-3">
                 {destinationContextId ? (
                   <DualTreePane
                     side="destination"
@@ -408,6 +415,7 @@ export function InlineItemSelector({
               <button
                 type="button"
                 className="w-full flex items-center justify-between px-4 py-2.5 bg-muted/20 hover:bg-muted/40 transition-colors text-left"
+                aria-expanded={isComparisonOpen}
                 onClick={() => setIsComparisonOpen((o) => !o)}
               >
                 <div className="flex items-center gap-2.5 min-w-0">
@@ -740,6 +748,9 @@ export function InlineItemSelector({
                   ))}
                 </SelectContent>
               </Select>
+              <p className="text-xs text-muted-foreground">
+                {SCOPE_OPTIONS.find((o) => o.value === modalScope)?.description}
+              </p>
             </div>
 
             <div className="space-y-2">

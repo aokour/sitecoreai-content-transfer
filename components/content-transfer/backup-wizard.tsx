@@ -39,6 +39,7 @@ import { useMemo, useState } from "react";
 import { AddLocalEnvironmentButton } from "./add-local-environment-button";
 import { DockerIcon } from "./docker-icon";
 import { EnvironmentOptionLabel } from "./environment-badge";
+import type { GuideTopic } from "./feature-guide";
 import { InlineItemSelector } from "./inline-item-selector";
 import { ItemSelectionSummary } from "./item-selection-summary";
 import {
@@ -56,6 +57,14 @@ const STEPS = [
   { label: "Items", description: "Configure content paths" },
   { label: "Review", description: "Confirm the archive" },
   { label: "Download", description: "Package and save" },
+];
+
+/** Guide section that matches each step. */
+const STEP_GUIDE_TOPICS: GuideTopic[] = [
+  "workflows",
+  "items",
+  "strategies",
+  "running",
 ];
 
 const BACKUP_PROGRESS_STEPS: ProgressStep[] = [
@@ -177,6 +186,7 @@ export function BackupWizard({ initialSourceId }: BackupWizardProps) {
       runNoun="backup"
       isRunning={isRunning}
       hasUnsavedSetup={hasUnsavedSetup}
+      guideTopic={STEP_GUIDE_TOPICS[currentStep]}
       title="New Content Backup"
       subtitle="Package content from an environment into a downloadable archive"
       steps={wizardSteps}

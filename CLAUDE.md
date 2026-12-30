@@ -51,7 +51,7 @@ Backup and restore follow the same shape (progress at step 3). No history is per
 
 - `marketplace-client.ts` — via the Marketplace SDK PostMessage bridge
 - `local-docker-client.ts` — direct browser `fetch()` to a local Docker instance; auth is a bearer token pasted by the user (`docker-auth.ts`). Note: its "start transfer"/consume call is not yet verified end-to-end against a real container.
-- `local-docker-storage.ts` — localStorage CRUD for registered Docker environments (the only other localStorage use is the tree's "Show template names" preference, `hooks/use-show-template-names.ts`); dispatches a custom in-tab change event since the native `storage` event only fires in other tabs
+- `local-docker-storage.ts` — localStorage CRUD for registered Docker environments (the only other localStorage uses are the tree's "Show template names" preference, `hooks/use-show-template-names.ts`, and which first-run tips have been seen, `hooks/use-first-run-tip.ts`); dispatches a custom in-tab change event since the native `storage` event only fires in other tabs
 - `resolve.ts` — `resolveEnvironmentClient(entry, sdkClient)` is the single dispatch point on `entry.kind`
 
 Transports only report the outcome of a single attempt. **All retry, backoff, polling and error-message logic lives in `lib/content-transfer-primitives.ts`**, shared by transfer, backup and restore (poll every 3s, max 120 attempts = 6 min; chunk get/save retried 3× with exponential backoff from 2s).
@@ -77,6 +77,14 @@ ZIP (via `@zip.js/zip.js`, every entry STORED, web workers disabled for the ifra
 - **`use-environments.ts`** — reads `appContext.resourceAccess` into `ResourceAccessEntry[]`
 - **`use-local-docker-environments.ts`** / **`use-docker-connection-status.ts`** — Docker environment registry (React wrapper over localStorage) and a once-per-session connectivity check
 - **`use-transfer-status.ts`** — standalone status poller; currently unused (polling is in `content-transfer-primitives.ts`)
+
+### Small screens
+
+Breakpoints are customised in `app/globals.css` (`sm` 480px, `md` 768px, `lg` 992px). The wizard layout classes live in `WIZARD_LAYOUT` (`wizard-shell.tsx`) and are shared with `transfer-wizard.tsx`: full sidebar from `2xl`, compact sidebar from `lg`, sticky top bar below. Item tree rows adapt to their pane, not the window, through the `@container/pane` query.
+
+### Onboarding
+
+First-run help never opens over the page by itself: `dashboard-intro.tsx` (overview modal; the Dashboard's help button opens it the first time and the feature guide after that), `item-picker-guide.tsx` (tips modal behind the **Tips** button in the item tree's legend) and `feature-guide.tsx` (the **How it works** / **Help** sheet, opened at the section matching the current wizard step). Update the guide's copy when a feature's behaviour changes.
 
 ### Types and Constants
 

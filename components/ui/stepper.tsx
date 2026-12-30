@@ -172,15 +172,25 @@ export function Stepper({
 
   if (orientation === "vertical") {
     return (
-      <div className={cn("flex flex-col gap-4 h-full", className)} {...props}>
+      // Adapts to its own width: in a narrow column the steps are smaller,
+      // stop stretching, and only the current one keeps its description.
+      <div
+        className={cn("@container flex flex-col gap-4 h-full", className)}
+        {...props}
+      >
         {stepsWithStatus.map((step, index) => (
-          <div key={index} className="flex gap-4 flex-1">
+          <div
+            key={index}
+            aria-current={index === currentStep ? "step" : undefined}
+            className="flex gap-4 flex-1 @max-[12rem]:flex-none @max-[12rem]:gap-2.5"
+          >
             <div className="flex flex-col items-center">
               <div
                 className={cn(
                   stepIconVariants({
                     status: step.status || "pending",
                   }),
+                  "@max-[12rem]:size-6 @max-[12rem]:text-xs",
                 )}
               >
                 {step.status === "completed" ? (
@@ -196,15 +206,16 @@ export function Stepper({
                       status:
                         step.status === "completed" ? "completed" : "pending",
                     }),
-                    "w-0.5 flex-1 mt-2",
+                    "w-0.5 flex-1 mt-2 @max-[12rem]:mt-1",
                   )}
                 />
               )}
             </div>
-            <div className="flex flex-col flex-1 pb-4">
+            <div className="flex min-w-0 flex-col flex-1 pb-4 @max-[12rem]:pt-0.5">
               <div
                 className={cn(
                   stepLabelVariants({ status: step.status || "pending" }),
+                  "@max-[12rem]:text-sm",
                 )}
               >
                 {step.label}
@@ -215,6 +226,8 @@ export function Stepper({
                     stepDescriptionVariants({
                       status: step.status || "pending",
                     }),
+                    "@max-[12rem]:text-xs",
+                    index !== currentStep && "@max-[12rem]:hidden",
                   )}
                 >
                   {step.description}

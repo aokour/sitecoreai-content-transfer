@@ -8,8 +8,11 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { DashboardIntro } from "@/components/content-transfer/dashboard-intro";
+import { FeatureGuide } from "@/components/content-transfer/feature-guide";
 import { EnvironmentQuickLaunch } from "@/components/content-transfer/environment-quick-launch";
 import { ContentTransferMark } from "@/components/app-brand";
+import { useFirstRunTip } from "@/hooks/use-first-run-tip";
 import {
   ArrowRight,
   Download,
@@ -19,13 +22,26 @@ import {
   Upload,
 } from "lucide-react";
 import Link from "next/link";
+import { useRef, useState } from "react";
 
 export default function Dashboard() {
+  const [introSeen, setIntroSeen] = useFirstRunTip("dashboard-intro");
+  const guideButtonRef = useRef<HTMLButtonElement>(null);
+
+  // Help on the Dashboard is one button: the short overview the first time,
+  // the full guide after that. Each links to the other.
+  const [help, setHelp] = useState<"intro" | "guide" | null>(null);
+
+  function leaveIntro(next: "guide" | null) {
+    setIntroSeen(true);
+    setHelp(next);
+  }
+
   return (
     <div className="min-h-screen bg-background">
-      <div className="container mx-auto px-6 py-8 max-w-7xl space-y-8">
+      <div className="container mx-auto px-6 py-8 max-w-7xl space-y-8 max-md:px-4 max-md:py-5 max-md:space-y-5">
         {/* Hero */}
-        <div className="flex items-start justify-between gap-4">
+        <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
           <div className="flex items-start gap-3">
             <ContentTransferMark className="size-9 shrink-0 rounded-[6.5px] ring-1 ring-black/10 dark:ring-white/15 mt-0.5" />
             <div>
@@ -38,13 +54,35 @@ export default function Dashboard() {
               </p>
             </div>
           </div>
-          <Button size="sm" asChild>
-            <Link href="/transfer/new">
-              <Plus className="size-4 mr-2" />
-              New Transfer
-            </Link>
-          </Button>
+          <div className="flex shrink-0 flex-wrap items-center gap-2 md:justify-end">
+            <FeatureGuide
+              triggerRef={guideButtonRef}
+              triggerLabel={introSeen ? "How it works" : "New here? See how it works"}
+              open={help === "guide"}
+              onOpenChange={(open) =>
+                setHelp(open ? (introSeen ? "guide" : "intro") : null)
+              }
+              onShowOverview={() => setHelp("intro")}
+            />
+            <Button size="sm" asChild>
+              <Link href="/transfer/new">
+                <Plus className="size-4 mr-2" />
+                New Transfer
+              </Link>
+            </Button>
+          </div>
         </div>
+
+        <DashboardIntro
+          open={help === "intro"}
+          onClose={() => leaveIntro(null)}
+          onOpenGuide={() => leaveIntro("guide")}
+          onCloseAutoFocus={(e) => {
+            e.preventDefault();
+            // Unless the guide took over, return to the button that opened it.
+            if (help !== "guide") guideButtonRef.current?.focus();
+          }}
+        />
 
         {/* Primary workflow: a live environment-to-environment transfer */}
         <Card className="border-primary/30 bg-primary/[0.02]">
@@ -85,7 +123,7 @@ export default function Dashboard() {
               </div>
             </div>
           </CardHeader>
-          <CardContent className="grid gap-4 pt-6 sm:grid-cols-2">
+          <CardContent className="grid gap-4 pt-6 md:grid-cols-2">
             <div className="flex flex-col justify-between gap-5 rounded-lg border bg-muted/20 p-5">
               <div className="space-y-2">
                 <div className="flex items-center gap-2">
