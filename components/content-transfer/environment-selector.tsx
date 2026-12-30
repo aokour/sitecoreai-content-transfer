@@ -46,9 +46,9 @@ export function EnvironmentSelector({
   const dockerEnvs = environments.filter((e) => e.kind === "local-docker");
 
   return (
-    <Card>
-      <CardContent className="pt-6 space-y-4">
-        <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4">
+    <Card className="max-md:p-0">
+      <CardContent className="pt-6 space-y-4 max-md:pt-0">
+        <div className="flex flex-col md:flex-row items-start md:items-center gap-4 max-md:gap-2">
           {/* Source */}
           <div className="flex-1 space-y-2 w-full">
             <Label htmlFor="source-env" className="text-sm font-medium">
@@ -122,9 +122,9 @@ export function EnvironmentSelector({
           </div>
 
           {/* Arrow */}
-          <div className="flex items-center justify-center shrink-0 mt-2 sm:mt-6">
+          <div className="flex items-center justify-center shrink-0 max-md:self-center md:mt-6">
             <div className="flex items-center justify-center size-8 rounded-full bg-muted">
-              <ArrowRight className="size-4 text-muted-foreground" />
+              <ArrowRight className="size-4 text-muted-foreground max-md:rotate-90" />
             </div>
           </div>
 

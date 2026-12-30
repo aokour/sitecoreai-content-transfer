@@ -65,7 +65,9 @@ export function DashboardLink({
   const isBackButton = variant === "back-button";
 
   const buttonProps = isBackButton
-    ? ({ variant: "outline", className: "w-full" } as const)
+    ? // Below 2xl the wizard's controls are compact and the Dashboard link is
+      // right beside this one, so only the link is shown.
+      ({ variant: "outline", className: "hidden w-full 2xl:inline-flex" } as const)
     : ({ variant: "ghost", size: "sm", className: "w-fit -ml-2" } as const);
   const content = (
     <>

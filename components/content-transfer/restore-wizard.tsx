@@ -41,6 +41,7 @@ import {
   isDestructiveStrategy,
 } from "@/lib/content-transfer";
 import { ArrowLeft, ArrowRight, Pencil, RotateCcw, Upload, Play } from "lucide-react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 import { AddLocalEnvironmentButton } from "./add-local-environment-button";
@@ -54,6 +55,7 @@ import {
 } from "./transfer-progress";
 import { DashboardLink } from "./dashboard-link";
 import { CancelRunButton } from "./cancel-run-button";
+import type { GuideTopic } from "./feature-guide";
 import { RunOutcome } from "./run-outcome";
 import { WriteConfirmDialog } from "./write-confirm-dialog";
 import { WizardEnvironmentPanel, WizardShell } from "./wizard-shell";
@@ -64,6 +66,15 @@ const STEPS = [
   { label: "Destination", description: "Where it will be applied" },
   { label: "Preview", description: "Confirm the impact" },
   { label: "Progress", description: "Live restore status" },
+];
+
+/** Guide section that matches each step. */
+const STEP_GUIDE_TOPICS: GuideTopic[] = [
+  "workflows",
+  "strategies",
+  "workflows",
+  "strategies",
+  "running",
 ];
 
 const RESTORE_PROGRESS_STEPS: ProgressStep[] = [
@@ -196,6 +207,7 @@ export function RestoreWizard() {
       runNoun="restore"
       isRunning={isRunning}
       hasUnsavedSetup={hasUnsavedSetup}
+      guideTopic={STEP_GUIDE_TOPICS[currentStep]}
       title="Restore from Backup"
       subtitle="Apply a previously downloaded package to an environment"
       steps={wizardSteps}
@@ -360,6 +372,20 @@ export function RestoreWizard() {
                 }}
               />
             </div>
+
+            {!file && (
+              <p className="text-sm text-muted-foreground">
+                Don&apos;t have an archive yet?{" "}
+                <Link
+                  href="/backup/new"
+                  prefetch={false}
+                  className="font-medium text-primary underline underline-offset-4"
+                >
+                  Create a backup
+                </Link>{" "}
+                first, then come back here with the .zip it saves.
+              </p>
+            )}
 
             {file && (
               <div className="rounded-lg border p-4">

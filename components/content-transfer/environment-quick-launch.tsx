@@ -87,7 +87,7 @@ function EnvironmentCardGrid({
   connectionStatuses,
 }: EnvironmentCardGridProps) {
   return (
-    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
+    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 2xl:gap-4">
       {environments.map((env) => {
         const id = getEnvironmentId(env);
         const isSource = id === sourceId;
@@ -131,7 +131,7 @@ function EnvironmentCardGrid({
                         }
                       }
                 }
-                className={`transition-colors ${
+                className={`p-1 transition-colors 2xl:p-7 ${
                   disabled
                     ? "cursor-not-allowed opacity-60"
                     : "cursor-pointer " +
@@ -240,8 +240,23 @@ export function EnvironmentQuickLaunch() {
     (e) => getEnvironmentId(e) === destinationId,
   );
 
+  // Says what the next click on a card does; the cards alone don't.
+  const prompt =
+    environments.length === 1
+      ? "Only one environment is available, and a transfer needs two. You can still back this one up below."
+      : source && destination
+        ? "Ready. Check the direction below, then start."
+        : source
+          ? `Now choose the destination: the environment that receives content from ${getEnvironmentLabel(source)}.`
+          : destination
+            ? `Now choose the source: the environment that sends content to ${getEnvironmentLabel(destination)}.`
+            : "Choose the source first: the environment to copy content from.";
+
   return (
     <div className="space-y-4">
+      <p role="status" className="text-sm font-medium">
+        {prompt}
+      </p>
       <EnvironmentCardGrid
         environments={marketplaceEnvs}
         sourceId={sourceId}

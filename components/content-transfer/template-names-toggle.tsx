@@ -8,10 +8,10 @@ import { useId } from "react";
 
 /**
  * View option for the item trees: show each item's template name next to its
- * name (each pane shows its own environment's template). Off by default since
- * it crowds the rows; useful when one icon is shared by several templates or
- * an item was re-templated between environments. The choice is remembered per
- * browser and applies to every tree.
+ * name (each pane shows its own environment's template). On by default: it
+ * tells items apart when several templates share an icon, or when an item was
+ * re-templated between environments. Turning it off gives the rows more room.
+ * The choice is remembered per browser and applies to every tree.
  */
 export function TemplateNamesToggle({ className }: { className?: string }) {
   const [show, setShow] = useShowTemplateNames();

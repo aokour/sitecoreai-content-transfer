@@ -341,16 +341,18 @@ function DualTreeRow({
   const canAdd =
     !!onAdd && side === "source" && !isGhost && !isAlreadyAdded && !membership;
 
-  // Row actions: always laid out (opacity-toggled, not mounted on hover) so
-  // revealing them doesn't reflow the row. They show on hover, while the row
+  // Row actions take no width until they show: reserving it cut off the names
+  // of every row in a narrow pane. The row height is fixed and the template
+  // name is right-aligned, so revealing them only shortens the name. They show
+  // on hover, while the row
   // (or one of its buttons) has keyboard focus, and permanently on the row
   // being previewed, so the next step is visible without hunting for it.
   // Only the active row's actions are in the tab order.
   const hoverActionClass = cn(
-    "shrink-0 inline-flex h-6 px-2 text-xs transition-opacity",
+    "shrink-0 h-6 px-2 text-xs",
     isSelected
-      ? "opacity-100"
-      : "opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto",
+      ? "inline-flex"
+      : "hidden group-hover:inline-flex group-focus-within:inline-flex",
   );
   const actionTabIndex = isActive ? 0 : -1;
 
@@ -588,7 +590,9 @@ function DualTreeRow({
                   disabled={hasUnloadedChildren}
                   onClick={handleAddAllChildren}
                 >
-                  <ListPlus className="size-3.5" />
+                  {/* The label stays whole at every size ("Add all" alone
+                      doesn't say all of what); the icon gives way instead. */}
+                  <ListPlus className="hidden size-3.5 @lg/pane:block" />
                   Add all children
                 </Button>
               </span>
@@ -606,12 +610,19 @@ function DualTreeRow({
           <Button
             variant="outline"
             size="sm"
-            className={hoverActionClass}
+            // At phone width an open folder only has room for "Add all
+            // children"; collapsing it brings this button back.
+            className={cn(
+              hoverActionClass,
+              canAddAllChildren && "@max-2xs/pane:hidden!",
+            )}
             tabIndex={actionTabIndex}
             aria-keyshortcuts="A"
             onClick={handleAdd}
+            aria-label={addActionLabel}
           >
-            {addActionLabel}
+            <span className="@lg/pane:hidden">Add</span>
+            <span className="hidden @lg/pane:inline">{addActionLabel}</span>
           </Button>
         )}
 
@@ -634,7 +645,14 @@ function DualTreeRow({
             and indicators a row has before it. */}
         {showTemplateName && (
           <span
-            className="min-w-0 max-w-[40%] shrink truncate text-right text-xs text-muted-foreground"
+            className={cn(
+              "hidden min-w-0 max-w-[40%] shrink truncate text-right text-xs text-muted-foreground @2xs/pane:block",
+              // In a narrow pane the row's actions borrow this space.
+              (canAdd || canAddAllChildren || membership) &&
+                (isSelected
+                  ? "@2xs/pane:hidden @lg/pane:block"
+                  : "@2xs/pane:group-hover:hidden @2xs/pane:group-focus-within:hidden @lg/pane:group-hover:block @lg/pane:group-focus-within:block"),
+            )}
             title={`Template: ${templateName}`}
           >
             <span className="sr-only">, template </span>

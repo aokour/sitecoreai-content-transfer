@@ -16,7 +16,9 @@ import { EnvironmentSelector } from "./environment-selector";
 import { InlineItemSelector } from "./inline-item-selector";
 import { CancelRunButton } from "./cancel-run-button";
 import { DashboardLink, useBeforeUnloadGuard } from "./dashboard-link";
+import { FeatureGuide, type GuideTopic } from "./feature-guide";
 import { ItemSelectionSummary } from "./item-selection-summary";
+import { CompactStep, WIZARD_LAYOUT } from "./wizard-shell";
 import { RouteTimeline } from "./route-timeline";
 import { RunOutcome } from "./run-outcome";
 import { WriteConfirmDialog } from "./write-confirm-dialog";
@@ -41,6 +43,14 @@ const STEPS = [
   { label: "Items", description: "Configure content paths" },
   { label: "Review", description: "Confirm your transfer" },
   { label: "Progress", description: "Live transfer status" },
+];
+
+/** Guide section that matches each step. */
+const STEP_GUIDE_TOPICS: GuideTopic[] = [
+  "workflows",
+  "items",
+  "strategies",
+  "running",
 ];
 
 interface TransferWizardProps {
@@ -206,37 +216,46 @@ export function TransferWizard({
 
   // ── Render ────────────────────────────────────────────────────────────────
   return (
-    <div className="flex min-h-screen bg-background">
+    <div className={WIZARD_LAYOUT.page}>
       {/* ── Sidebar — sticky so it never scrolls ─────────────────────────── */}
-      <aside className="w-64 shrink-0 border-r bg-card flex flex-col px-6 py-6 gap-5 sticky top-0 h-screen overflow-y-auto">
-        <DashboardLink
-          isRunning={isRunning}
-          hasUnsavedSetup={hasUnsavedSetup}
-          runNoun="transfer"
-        />
+      <aside className={WIZARD_LAYOUT.aside}>
+        <div className={WIZARD_LAYOUT.topRow}>
+          <DashboardLink
+            isRunning={isRunning}
+            hasUnsavedSetup={hasUnsavedSetup}
+            runNoun="transfer"
+          />
+          <FeatureGuide
+            topic={STEP_GUIDE_TOPICS[currentStep]}
+            triggerLabel="Help"
+            compact
+            className="-mr-2"
+          />
+        </div>
 
         {/* Page title */}
-        <div className="flex items-center gap-2">
-          <ContentTransferMark className="size-6 shrink-0 rounded-[1.3px] ring-1 ring-black/10 dark:ring-white/15" />
+        <div className={WIZARD_LAYOUT.title}>
+          <ContentTransferMark className={WIZARD_LAYOUT.mark} />
           <div>
             <h1 className="text-sm font-semibold leading-tight">
               New Content Transfer
             </h1>
-            <p className="text-xs text-muted-foreground mt-1 leading-snug">
+            <p className={WIZARD_LAYOUT.subtitle}>
               Configure and start a content transfer between environments
             </p>
+            <CompactStep steps={wizardSteps} currentStep={currentStep} />
           </div>
         </div>
 
-        <Separator />
+        <Separator className={WIZARD_LAYOUT.sidebarOnly} />
 
         {/* Environment route — visible on steps 1–3 */}
         {currentStep > 0 && sourceEnv && destEnv && (
-          <div className="space-y-1.5">
+          <div className="hidden space-y-1.5 lg:block">
             <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
               Transfer Route
             </p>
-            <div className="rounded-md border bg-muted/30 p-3">
+            <div className={WIZARD_LAYOUT.panel}>
               <RouteTimeline
                 fromName={getEnvironmentLabel(sourceEnv)}
                 toName={getEnvironmentLabel(destEnv)}
@@ -246,7 +265,7 @@ export function TransferWizard({
         )}
 
         {/* Navigation buttons */}
-        <div className="flex flex-col gap-2">
+        <div className={WIZARD_LAYOUT.actions}>
           {/* Back button — on the first step there is no previous step, so
               it leaves for the Dashboard (with the same discard check). */}
           {currentStep === 0 ? (
@@ -314,19 +333,20 @@ export function TransferWizard({
           )}
         </div>
 
-        <Separator />
+        <Separator className={WIZARD_LAYOUT.sidebarOnly} />
 
         {/* Vertical stepper */}
         <Stepper
           steps={wizardSteps}
           currentStep={currentStep}
           orientation="vertical"
+          className={WIZARD_LAYOUT.stepper}
         />
       </aside>
 
       {/* ── Main content ─────────────────────────────────────────────────── */}
-      <main className="flex-1 overflow-auto p-8">
-        <Card>
+      <main className={WIZARD_LAYOUT.main}>
+        <Card className={WIZARD_LAYOUT.card}>
           {/* ── Step 0: Environments ───────────────────────────────────── */}
           {currentStep === 0 && (
             <>
